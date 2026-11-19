@@ -41,15 +41,62 @@ type Client struct {
 	clientsMu   sync.RWMutex
 	httpClients map[string]tls_client.HttpClient
 
+	// gatesMu guards taskGates, which spaces TurboFlow submissions per account.
+	gatesMu   sync.Mutex
+	taskGates map[string]*taskGate
+
 	// recorder is optional and set once at startup; it feeds the order table.
 	recorder *orders.Store
 }
+
+// taskGate enforces a minimum interval between submissions to one account.
+type taskGate struct {
+	mu   sync.Mutex
+	last time.Time
+}
+
+const turboflowSubmitInterval = 2 * time.Second
 
 func NewClient(logger *logs.Logger) *Client {
 	return &Client{
 		logger:      logger,
 		httpClients: make(map[string]tls_client.HttpClient),
+		taskGates:   make(map[string]*taskGate),
 	}
+}
+
+// gateFor returns the stable submit gate for one account/task id.
+func (c *Client) gateFor(taskID string) *taskGate {
+	c.gatesMu.Lock()
+	defer c.gatesMu.Unlock()
+	g := c.taskGates[taskID]
+	if g == nil {
+		g = &taskGate{}
+		c.taskGates[taskID] = g
+	}
+	return g
+}
+
+// waitTaskGate blocks until at least gap has elapsed since the previous
+// submission to this account, then records this submission's start time.
+func (c *Client) waitTaskGate(ctx context.Context, taskID string, gap time.Duration) error {
+	g := c.gateFor(taskID)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if !g.last.IsZero() {
+		if d := gap - time.Since(g.last); d > 0 {
+			timer := time.NewTimer(d)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+	}
+	g.last = time.Now()
+	return nil
 }
 
 // SetRecorder attaches the order-record store used by the web panel. Set it
@@ -712,6 +759,16 @@ func (c *Client) PlaceOrder(ctx context.Context, task config.TaskConfig, req Pla
 			recorder.Update(recordID, func(r *orders.Record) {
 				r.Attempts = attempt + 1
 			})
+		}
+		// Space TurboFlow submissions per account so concurrent strategies do
+		// not hit the exchange's "submitted too frequently" (1021110) limit.
+		if task.Type == "turboflow" {
+			if err := c.waitTaskGate(ctx, task.ID, turboflowSubmitInterval); err != nil {
+				if sawRetryable {
+					return fmt.Errorf("%w: context deadline exceeded while waiting for the account submit slot", ErrRetryExhausted)
+				}
+				return err
+			}
 		}
 		resp, doErr := httpClient.Do(httpReq)
 		if doErr != nil {

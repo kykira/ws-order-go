@@ -5,8 +5,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/kykira/ws-order-go/internal/logs"
 	"github.com/kykira/ws-order-go/internal/orders"
@@ -163,5 +165,47 @@ func TestPlaceOrderRetriesBinanceOrderLimit(t *testing.T) {
 	}
 	if rec.Code != "000000" {
 		t.Fatalf("code = %q, want 000000", rec.Code)
+	}
+}
+
+// Two concurrent TurboFlow orders for the same account must be spaced by the
+// 2s submit interval so the exchange does not reject one with 1021110.
+func TestTurboflowSubmitInterval(t *testing.T) {
+	var mu sync.Mutex
+	var times []time.Time
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		times = append(times, time.Now())
+		mu.Unlock()
+		_, _ = io.Copy(io.Discard, r.Body)
+		_, _ = w.Write([]byte(`{"errno":"200","msg":"success"}`))
+	}))
+	defer srv.Close()
+
+	c, _ := newRecordingClient()
+	withURLOverride(t, "turboflow", srv.URL)
+	task := turboflowTask()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = c.PlaceOrder(context.Background(), task, PlaceOrderRequest{
+				Amount: "1", Action: "buy", Symbol: "BTCUSDT", Period: "5m", Strategy: "s",
+			})
+		}()
+	}
+	wg.Wait()
+
+	if len(times) != 2 {
+		t.Fatalf("requests = %d, want 2", len(times))
+	}
+	d := times[0].Sub(times[1])
+	if d < 0 {
+		d = -d
+	}
+	if d < 1900*time.Millisecond {
+		t.Fatalf("submission gap = %v, want >= ~2s", d)
 	}
 }
