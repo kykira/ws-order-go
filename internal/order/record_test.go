@@ -2,6 +2,7 @@ package order
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -207,5 +208,62 @@ func TestTurboflowSubmitInterval(t *testing.T) {
 	}
 	if d < 1900*time.Millisecond {
 		t.Fatalf("submission gap = %v, want >= ~2s", d)
+	}
+}
+
+// HiBT holding limit is a hard per-period cap; retrying the same account is
+// useless, so it must fall back immediately (one request only).
+func TestHIBTHoldingLimitFallsBackImmediately(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		atomic.AddInt32(&calls, 1)
+		_, _ = w.Write([]byte(`{"code":500,"message":"该时间周期最多允许持有1笔订单","success":false}`))
+	}))
+	defer srv.Close()
+
+	c, store := newRecordingClient()
+	withURLOverride(t, "hibt", srv.URL)
+
+	err := c.PlaceOrder(context.Background(), hibtTask(), PlaceOrderRequest{
+		Amount: "10", Action: "buy", Symbol: "ETHUSDT", Period: "30m", Strategy: "s",
+	})
+	if !errors.Is(err, ErrOrderLimitReached) {
+		t.Fatalf("err = %v, want ErrOrderLimitReached", err)
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("requests = %d, want 1 (no retry)", got)
+	}
+	rec := store.List(1)[0]
+	if rec.Status != orders.StatusFailed || rec.Attempts != 1 {
+		t.Fatalf("record = %+v", rec)
+	}
+}
+
+// HiBT duplicate-operation gets two short retries, then falls back.
+func TestHIBTDuplicateOperationStopsAfterTwoRetries(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		atomic.AddInt32(&calls, 1)
+		_, _ = w.Write([]byte(`{"code":500,"message":"请勿重复操作","success":false}`))
+	}))
+	defer srv.Close()
+
+	c, store := newRecordingClient()
+	withURLOverride(t, "hibt", srv.URL)
+
+	err := c.PlaceOrder(context.Background(), hibtTask(), PlaceOrderRequest{
+		Amount: "10", Action: "buy", Symbol: "ETHUSDT", Period: "30m", Strategy: "s",
+	})
+	if !errors.Is(err, ErrRetryExhausted) {
+		t.Fatalf("err = %v, want ErrRetryExhausted", err)
+	}
+	if got := atomic.LoadInt32(&calls); got != 3 {
+		t.Fatalf("requests = %d, want 3 (initial + 2 retries)", got)
+	}
+	rec := store.List(1)[0]
+	if rec.Status != orders.StatusFailed || rec.Attempts != 3 {
+		t.Fatalf("record = %+v", rec)
 	}
 }

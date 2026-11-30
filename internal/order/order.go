@@ -805,7 +805,18 @@ func (c *Client) PlaceOrder(ctx context.Context, task config.TaskConfig, req Pla
 						r.Message = msg
 					})
 				}
-				if bizResp.Code == "93420018" || bizResp.Errno == "1021110" || (task.Type == "hibt" && (isHIBTHoldingLimit(bizResp) || isHIBTDuplicateOperation(bizResp))) {
+				// HiBT holding limit is a hard per-period cap: retrying the same
+				// account cannot free a slot, so fall back immediately.
+				if task.Type == "hibt" && isHIBTHoldingLimit(bizResp) {
+					c.logger.Info("order", fmt.Sprintf("%stask=[%s] hibt holding limit reached, fallback to another account", tag, task.Name))
+					return fmt.Errorf("%w: hibt holding limit code=%s", ErrOrderLimitReached, string(bizResp.Code))
+				}
+				if bizResp.Code == "93420018" || bizResp.Errno == "1021110" || (task.Type == "hibt" && isHIBTDuplicateOperation(bizResp)) {
+					// HiBT duplicate-operation clears quickly: two short retries,
+					// then fall back instead of waiting out the full 15s window.
+					if task.Type == "hibt" && isHIBTDuplicateOperation(bizResp) && attempt >= 2 {
+						return fmt.Errorf("%w: hibt duplicate operation retries exhausted", ErrRetryExhausted)
+					}
 					sawRetryable = true
 					if recorder != nil {
 						recorder.Update(recordID, func(r *orders.Record) { r.Status = orders.StatusRetrying })
