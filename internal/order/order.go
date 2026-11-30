@@ -730,10 +730,9 @@ func (c *Client) PlaceOrder(ctx context.Context, task config.TaskConfig, req Pla
 	// - TurboFlow 1021110 (same account submitted too frequently)
 	// - HiBT holding-limit (max open orders for the current symbol/period)
 	// - HiBT duplicate-operation (same account requested too soon)
-	// These retry on a fixed 1s interval for up to 15 retries (~15s). Binance
-	// 93420018 (open order number limit) is retried the same way; after the
+	// These retry on a fixed 1s interval for up to 7 retries (~7s); after the
 	// retries are exhausted the processor falls back to another account.
-	maxRetries := 16 // initial + 15 retries
+	maxRetries := 8 // initial + 7 retries
 	sawRetryable := false
 	var lastRespBody []byte
 	var lastStatusCode int
@@ -805,18 +804,7 @@ func (c *Client) PlaceOrder(ctx context.Context, task config.TaskConfig, req Pla
 						r.Message = msg
 					})
 				}
-				// HiBT holding limit is a hard per-period cap: retrying the same
-				// account cannot free a slot, so fall back immediately.
-				if task.Type == "hibt" && isHIBTHoldingLimit(bizResp) {
-					c.logger.Info("order", fmt.Sprintf("%stask=[%s] hibt holding limit reached, fallback to another account", tag, task.Name))
-					return fmt.Errorf("%w: hibt holding limit code=%s", ErrOrderLimitReached, string(bizResp.Code))
-				}
-				if bizResp.Code == "93420018" || bizResp.Errno == "1021110" || (task.Type == "hibt" && isHIBTDuplicateOperation(bizResp)) {
-					// HiBT duplicate-operation clears quickly: two short retries,
-					// then fall back instead of waiting out the full 15s window.
-					if task.Type == "hibt" && isHIBTDuplicateOperation(bizResp) && attempt >= 2 {
-						return fmt.Errorf("%w: hibt duplicate operation retries exhausted", ErrRetryExhausted)
-					}
+				if bizResp.Code == "93420018" || bizResp.Errno == "1021110" || (task.Type == "hibt" && (isHIBTHoldingLimit(bizResp) || isHIBTDuplicateOperation(bizResp))) {
 					sawRetryable = true
 					if recorder != nil {
 						recorder.Update(recordID, func(r *orders.Record) { r.Status = orders.StatusRetrying })
