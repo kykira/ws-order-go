@@ -105,6 +105,15 @@ func (c *Client) SetRecorder(store *orders.Store) {
 	c.recorder = store
 }
 
+// OpenPositions returns the number of currently open orders for taskID/period.
+// It is used by random dispatch to prefer accounts with free 30m slots.
+func (c *Client) OpenPositions(taskID, period string, since time.Time) int {
+	if c == nil || c.recorder == nil {
+		return 0
+	}
+	return c.recorder.OpenCount(taskID, period, since)
+}
+
 type PlaceOrderRequest struct {
 	Amount     string
 	Unit       string

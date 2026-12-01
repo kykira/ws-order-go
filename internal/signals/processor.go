@@ -283,9 +283,13 @@ func (p *Processor) dispatchRandom(source string, sig Signal, matched []config.T
 		return
 	}
 
-	task := matched[rand.Intn(len(matched))]
+	candidates := matched
+	if sig.Period == "30m" {
+		candidates = p.preferIdleBinanceTasks(matched)
+	}
+	task := candidates[rand.Intn(len(candidates))]
 	p.executeTaskWithFallback(source, sig, task, matched, action, amount, unit, sig.Period, matchedRange, nil)
-	p.logger.Info("signal", fmt.Sprintf("dispatch=random picked account=[%s]", task.Name))
+	p.logger.Info("signal", fmt.Sprintf("dispatch=random picked account=[%s] idle=%d/%d", task.Name, len(candidates), len(matched)))
 }
 
 // dispatchWeighted picks one matched account randomly, weighted by Binance
@@ -611,10 +615,45 @@ func (p *Processor) dispatchGroup(source string, sig Signal, tasks []config.Task
 		p.executeTaskWithFallback(source, sig, m.task, matchedTasks, action, amountFor(m.task), unit, period, "", amountFor)
 
 	default: // random
-		m := matched[rand.Intn(len(matched))]
-		p.logger.Info("signal", fmt.Sprintf("dispatch=group random strategy=[%s] group=[%s] account=[%s]", sig.Strategy, group.Name, m.task.Name))
-		p.executeTaskWithFallback(source, sig, m.task, matchedTasks, action, amountFor(m.task), unit, period, "", amountFor)
+		candidates := matchedTasks
+		if period == "30m" {
+			candidates = p.preferIdleBinanceTasks(matchedTasks)
+		}
+		m := candidates[rand.Intn(len(candidates))]
+		p.logger.Info("signal", fmt.Sprintf("dispatch=group random strategy=[%s] group=[%s] account=[%s] idle=%d/%d", sig.Strategy, group.Name, m.Name, len(candidates), len(matchedTasks)))
+		p.executeTaskWithFallback(source, sig, m, matchedTasks, action, amountFor(m), unit, period, "", amountFor)
 	}
+}
+
+const (
+	binanceMax30mPositions = 5
+	binancePositionWindow  = 30 * time.Minute
+)
+
+// preferIdleBinanceTasks filters out Binance accounts that already hold the
+// built-in maximum of 5 open 30m positions. If every Binance account is full,
+// the original list is returned: the exchange error then triggers fallback.
+func (p *Processor) preferIdleBinanceTasks(tasks []config.TaskConfig) []config.TaskConfig {
+	since := time.Now().Add(-binancePositionWindow)
+	idle := make([]config.TaskConfig, 0, len(tasks))
+	hasBinance := false
+	idleBinance := false
+	for _, t := range tasks {
+		if t.Type != "binance" {
+			idle = append(idle, t)
+			continue
+		}
+		hasBinance = true
+		if p.order != nil && p.order.OpenPositions(t.ID, "30m", since) >= binanceMax30mPositions {
+			continue
+		}
+		idleBinance = true
+		idle = append(idle, t)
+	}
+	if hasBinance && !idleBinance {
+		return tasks
+	}
+	return idle
 }
 
 const (

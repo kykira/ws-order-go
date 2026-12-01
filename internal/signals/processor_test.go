@@ -2,10 +2,12 @@ package signals
 
 import (
 	"testing"
+	"time"
 
 	"github.com/kykira/ws-order-go/internal/config"
 	"github.com/kykira/ws-order-go/internal/logs"
 	"github.com/kykira/ws-order-go/internal/order"
+	"github.com/kykira/ws-order-go/internal/orders"
 	"github.com/kykira/ws-order-go/internal/tfrealtime"
 )
 
@@ -265,4 +267,43 @@ func searchStr(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+func TestPreferIdleBinanceTasks(t *testing.T) {
+	store := orders.NewStore(50)
+	now := time.Now()
+	fill := func(taskID string, n int) {
+		for i := 0; i < n; i++ {
+			id := store.Begin(orders.Record{TaskID: taskID, Account: taskID, Period: "30m"})
+			store.Update(id, func(r *orders.Record) {
+				r.Time = now.Add(-time.Minute)
+				r.Status = orders.StatusSuccess
+			})
+		}
+	}
+	fill("bn-full", 5)
+	fill("bn-idle", 2)
+
+	logger := logs.NewLogger(10)
+	client := order.NewClient(logger)
+	client.SetRecorder(store)
+	proc := NewProcessor(nil, logger, client)
+
+	tasks := []config.TaskConfig{
+		{ID: "bn-full", Name: "full", Type: "binance"},
+		{ID: "bn-idle", Name: "idle", Type: "binance"},
+		{ID: "tf", Name: "tf", Type: "turboflow"},
+	}
+
+	got := proc.preferIdleBinanceTasks(tasks)
+	if len(got) != 2 || got[0].ID != "bn-idle" || got[1].ID != "tf" {
+		t.Fatalf("candidates = %+v, want [bn-idle tf]", got)
+	}
+
+	// All Binance accounts full: keep the original list so an exchange error
+	// still triggers fallback instead of pre-filtering every account away.
+	fill("bn-idle", 3)
+	if got := proc.preferIdleBinanceTasks(tasks); len(got) != 3 {
+		t.Fatalf("all-full candidates = %d, want 3", len(got))
+	}
 }

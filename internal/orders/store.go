@@ -229,6 +229,31 @@ func (s *Store) SetResult(id int64, result string, payout float64, settledAt tim
 	}
 }
 
+// OpenCount returns how many successful orders for taskID/period were placed
+// since the given time and are not settled yet (win/loss results are excluded).
+func (s *Store) OpenCount(taskID, period string, since time.Time) int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	n := 0
+	for _, r := range s.recs {
+		if r.TaskID != taskID || r.Status != StatusSuccess || !strings.EqualFold(r.Period, period) {
+			continue
+		}
+		if r.Time.Before(since) {
+			continue
+		}
+		if r.Result == "win" || r.Result == "loss" {
+			continue
+		}
+		n++
+	}
+	return n
+}
+
 // List returns up to limit records, newest first (limit <= 0 means all).
 func (s *Store) List(limit int) []Record {
 	if s == nil {

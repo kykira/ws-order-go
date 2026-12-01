@@ -295,3 +295,31 @@ func TestPersistentStoreClearsResultsOnUnsuccessfulRecords(t *testing.T) {
 		t.Fatalf("failed record kept a result: %+v", rec)
 	}
 }
+
+func TestOpenCount(t *testing.T) {
+	now := time.Now()
+	s := NewStore(20)
+	add := func(taskID, period string, at time.Time, status Status, result string) {
+		id := s.Begin(Record{TaskID: taskID, Account: taskID, Period: period})
+		s.Update(id, func(r *Record) {
+			r.Time = at
+			r.Status = status
+			r.Result = result
+		})
+	}
+
+	add("bn1", "30m", now.Add(-10*time.Minute), StatusSuccess, "")
+	add("bn1", "30m", now.Add(-20*time.Minute), StatusSuccess, "pending")
+	add("bn1", "30m", now.Add(-40*time.Minute), StatusSuccess, "")    // outside window
+	add("bn1", "30m", now.Add(-5*time.Minute), StatusFailed, "")      // failed
+	add("bn1", "30m", now.Add(-15*time.Minute), StatusSuccess, "win") // settled
+	add("bn1", "15m", now.Add(-10*time.Minute), StatusSuccess, "")    // other period
+	add("bn2", "30m", now.Add(-10*time.Minute), StatusSuccess, "")    // other task
+
+	if got := s.OpenCount("bn1", "30m", now.Add(-30*time.Minute)); got != 2 {
+		t.Fatalf("OpenCount = %d, want 2", got)
+	}
+	if got := s.OpenCount("bn2", "30m", now.Add(-30*time.Minute)); got != 1 {
+		t.Fatalf("OpenCount(bn2) = %d, want 1", got)
+	}
+}
