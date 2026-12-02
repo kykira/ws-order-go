@@ -1006,11 +1006,11 @@ function renderOrders(list) {
       <td class="px-2 py-1 font-medium whitespace-nowrap">${esc(r.account)}</td>
       <td class="px-2 py-1 text-gray-600 whitespace-nowrap">${esc(r.strategy)}</td>
       <td class="px-2 py-1 whitespace-nowrap">${action}</td>
+      <td class="px-2 py-1 whitespace-nowrap">${resultBadge(r)}</td>
       <td class="px-2 py-1 whitespace-nowrap">${esc(r.symbol)}</td>
       <td class="px-2 py-1 text-gray-600 whitespace-nowrap">${esc(r.period)}</td>
       <td class="px-2 py-1 font-mono whitespace-nowrap">${esc(r.amount)}</td>
       <td class="px-2 py-1 whitespace-nowrap"><span class="inline-flex rounded-full border px-1.5 py-px text-[10px] ${st[0]}">${st[1]}</span></td>
-      <td class="px-2 py-1 whitespace-nowrap">${resultBadge(r)}</td>
       <td class="px-2 py-1 text-gray-600 max-w-[24rem] truncate" title="${esc(title)}">${esc(detail)}</td>
     </tr>`;
   }).join("");

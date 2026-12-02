@@ -858,7 +858,7 @@ func (p *Processor) executeTaskWithFallback(source string, sig Signal, primary c
 }
 
 const (
-	fallbackRounds     = 3
+	fallbackRounds     = 7
 	fallbackRoundDelay = time.Second
 )
 
