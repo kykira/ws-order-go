@@ -2,6 +2,7 @@ package order
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -132,17 +133,14 @@ func TestPlaceOrderRecordsRetryAndSource(t *testing.T) {
 	}
 }
 
-// Binance 93420018 (open order number limit) must now retry like the other
-// retryable errors instead of falling back immediately.
-func TestPlaceOrderRetriesBinanceOrderLimit(t *testing.T) {
+// Binance 93420018 must not retry: it returns ErrOrderLimitReached immediately
+// so the processor can loop through the other accounts.
+func TestBinanceOrderLimitFallsBackImmediately(t *testing.T) {
 	var calls int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
-		if atomic.AddInt32(&calls, 1) == 1 {
-			_, _ = w.Write([]byte(`{"code":"93420018","message":"Open order number has reached maximum limit.","success":false}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"code":"000000","message":null,"data":{},"success":true}`))
+		atomic.AddInt32(&calls, 1)
+		_, _ = w.Write([]byte(`{"code":"93420018","message":"Open order number has reached maximum limit.","success":false}`))
 	}))
 	defer srv.Close()
 
@@ -152,19 +150,15 @@ func TestPlaceOrderRetriesBinanceOrderLimit(t *testing.T) {
 	err := c.PlaceOrder(context.Background(), binanceTask(), PlaceOrderRequest{
 		Amount: "125", Action: "buy", Symbol: "ETHUSDT", Period: "30m", Strategy: "st-1",
 	})
-	if err != nil {
-		t.Fatalf("PlaceOrder: %v", err)
+	if !errors.Is(err, ErrOrderLimitReached) {
+		t.Fatalf("err = %v, want ErrOrderLimitReached", err)
 	}
-
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("requests = %d, want 1 (no retry)", got)
+	}
 	rec := store.List(1)[0]
-	if rec.Status != orders.StatusSuccess {
-		t.Fatalf("status = %q, want success", rec.Status)
-	}
-	if rec.Attempts != 2 {
-		t.Fatalf("attempts = %d, want 2", rec.Attempts)
-	}
-	if rec.Code != "000000" {
-		t.Fatalf("code = %q, want 000000", rec.Code)
+	if rec.Status != orders.StatusFailed || rec.Attempts != 1 {
+		t.Fatalf("record = %+v", rec)
 	}
 }
 

@@ -741,6 +741,8 @@ func (c *Client) PlaceOrder(ctx context.Context, task config.TaskConfig, req Pla
 	// - HiBT duplicate-operation (same account requested too soon)
 	// These retry on a fixed 1s interval for up to 7 retries (~7s); after the
 	// retries are exhausted the processor falls back to another account.
+	// Binance 93420018 (open order number limit) skips retries and triggers the
+	// multi-account fallback immediately.
 	maxRetries := 8 // initial + 7 retries
 	sawRetryable := false
 	var lastRespBody []byte
@@ -813,7 +815,11 @@ func (c *Client) PlaceOrder(ctx context.Context, task config.TaskConfig, req Pla
 						r.Message = msg
 					})
 				}
-				if bizResp.Code == "93420018" || bizResp.Errno == "1021110" || (task.Type == "hibt" && (isHIBTHoldingLimit(bizResp) || isHIBTDuplicateOperation(bizResp))) {
+				if bizResp.Code == "93420018" {
+					c.logger.Info("order", fmt.Sprintf("%stask=[%s] order-number limit reached, fallback immediately", tag, task.Name))
+					return fmt.Errorf("%w: binance error code=%s", ErrOrderLimitReached, string(bizResp.Code))
+				}
+				if bizResp.Errno == "1021110" || (task.Type == "hibt" && (isHIBTHoldingLimit(bizResp) || isHIBTDuplicateOperation(bizResp))) {
 					sawRetryable = true
 					if recorder != nil {
 						recorder.Update(recordID, func(r *orders.Record) { r.Status = orders.StatusRetrying })
