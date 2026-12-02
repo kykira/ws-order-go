@@ -857,12 +857,14 @@ func (p *Processor) executeTaskWithFallback(source string, sig Signal, primary c
 	}(primary, req)
 }
 
-// tryFallbackOrder attempts the remaining matched accounts in config order.
-const maxFallbackOrderAttempts = 5
+const (
+	fallbackRounds     = 3
+	fallbackRoundDelay = time.Second
+)
 
 // tryFallbackOrder attempts the remaining matched accounts in a loop. It starts
-// with the account after the one that just failed, and cycles through the
-// matched accounts until one succeeds or maxFallbackOrderAttempts is reached.
+// with the account after the one that just failed, cycles through every matched
+// account, and repeats the full cycle fallbackRounds times.
 func (p *Processor) tryFallbackOrder(source string, sig Signal, matched []config.TaskConfig, excludeID string, req order.PlaceOrderRequest, amountFor func(config.TaskConfig) string) {
 	if len(matched) == 0 {
 		return
@@ -879,35 +881,46 @@ func (p *Processor) tryFallbackOrder(source string, sig Signal, matched []config
 		start = 0
 	}
 
-	for attempt := 0; attempt < maxFallbackOrderAttempts; attempt++ {
-		task := matched[(start+attempt)%len(matched)]
-
-		amt := req.Amount
-		if amountFor != nil {
-			amt = amountFor(task)
+	total := len(matched) * fallbackRounds
+	attempt := 0
+	for round := 0; round < fallbackRounds; round++ {
+		if round > 0 {
+			time.Sleep(fallbackRoundDelay)
 		}
-		r := req
-		r.Amount = amt
-		r.Source = "fallback"
+		for i := 0; i < len(matched); i++ {
+			task := matched[(start+attempt)%len(matched)]
+			attempt++
 
-		p.logger.Info("signal", fmt.Sprintf("source=%s orderID=%v strategy=[%s] account=[%s] fallback attempt=%d/%d after order limit symbol=%s amount=%s unit=%s", source, sig.OrderID, sig.Strategy, task.Name, attempt+1, maxFallbackOrderAttempts, sig.Symbol, amt, req.Unit))
+			amt := req.Amount
+			if amountFor != nil {
+				amt = amountFor(task)
+			}
+			r := req
+			r.Amount = amt
+			r.Source = "fallback"
 
-		ctx, cancel := context.WithTimeout(context.Background(), p.orderTimeout(task))
-		err := p.placeOrderWithOdds(ctx, task, r)
-		cancel()
-		if err == nil {
-			p.logger.Info("signal", fmt.Sprintf("dispatch fallback account=[%s] success", task.Name))
+			p.logger.Info("signal", fmt.Sprintf("source=%s orderID=%v strategy=[%s] account=[%s] fallback attempt=%d/%d round=%d/%d after order limit symbol=%s amount=%s unit=%s", source, sig.OrderID, sig.Strategy, task.Name, attempt, total, round+1, fallbackRounds, sig.Symbol, amt, req.Unit))
+
+			ctx, cancel := context.WithTimeout(context.Background(), p.orderTimeout(task))
+			err := p.placeOrderWithOdds(ctx, task, r)
+			cancel()
+			if err == nil {
+				p.logger.Info("signal", fmt.Sprintf("dispatch fallback account=[%s] success", task.Name))
+				return
+			}
+
+			if isFallbackError(err) {
+				p.logger.Error("signal", fmt.Sprintf("account=[%s] fallback order error: %v, continue to next account", task.Name, err))
+				continue
+			}
+
+			p.logger.Error("signal", fmt.Sprintf("account=[%s] fallback order error: %v", task.Name, err))
 			return
 		}
-
-		if isFallbackError(err) {
-			p.logger.Error("signal", fmt.Sprintf("account=[%s] fallback order error: %v, continue to next account", task.Name, err))
-			continue
+		if round+1 < fallbackRounds {
+			p.logger.Info("signal", fmt.Sprintf("fallback round %d/%d exhausted, retrying", round+1, fallbackRounds))
 		}
-
-		p.logger.Error("signal", fmt.Sprintf("account=[%s] fallback order error: %v", task.Name, err))
-		return
 	}
 
-	p.logger.Info("signal", fmt.Sprintf("no available fallback account after %d attempts", maxFallbackOrderAttempts))
+	p.logger.Info("signal", fmt.Sprintf("no available fallback account after %d attempts", attempt))
 }
