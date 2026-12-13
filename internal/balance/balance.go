@@ -46,11 +46,12 @@ type Info struct {
 	Error     string    `json:"error,omitempty"`
 }
 
-// Summary 是所有币安账号的合计资产 + 最近几日收益。
+// Summary 是所有已接入账号的合计资产 + 最近几日与全量按日收益。
 type Summary struct {
 	Total        string        `json:"total"`
 	AccountCount int           `json:"accountCount"`
 	RecentDays   []DailyProfit `json:"recentDays"`
+	DailyProfits []DailyProfit `json:"dailyProfits"`
 }
 
 // DailyProfit 是某一天的收益。Profit = 当日总资产 - 收益基准。
@@ -177,24 +178,31 @@ func (s *Service) Summary() Summary {
 	}
 	s.mu.RUnlock()
 
+	allDays := s.allDailyProfits(total)
+	const maxRecentDays = 5
+	recentDays := allDays
+	if len(recentDays) > maxRecentDays {
+		recentDays = allDays[len(allDays)-maxRecentDays:]
+	}
+
 	return Summary{
 		Total:        strconv.FormatFloat(total, 'f', 2, 64),
 		AccountCount: accountCount,
-		RecentDays:   s.recentDailyProfits(total),
+		RecentDays:   recentDays,
+		DailyProfits: allDays,
 	}
 }
 
-// recentDailyProfits 计算最近几天收益，按“起始日”归属：
+// allDailyProfits 计算历史所有快照日的收益，按“起始日”归属：
 // 某日收益 = 次日 0 点快照 - 当日 0 点快照；
-// 当天 = 实时总资产 - 当天 0 点快照（昨天 24 点记录下来的余额）。
-func (s *Service) recentDailyProfits(currentTotal float64) []DailyProfit {
+// 当天 = 实时总资产 - 最近一次 0 点快照（昨天 24 点记录下来的余额）。
+func (s *Service) allDailyProfits(currentTotal float64) []DailyProfit {
 	s.snapshotMu.Lock()
 	defer s.snapshotMu.Unlock()
 
 	snapshots := s.loadSnapshotsLocked()
 	sort.Slice(snapshots, func(i, j int) bool { return snapshots[i].Date < snapshots[j].Date })
 
-	const maxDays = 5
 	today := time.Now().In(cnLocation).Format("2006-01-02")
 
 	if len(snapshots) == 0 {
@@ -205,7 +213,7 @@ func (s *Service) recentDailyProfits(currentTotal float64) []DailyProfit {
 		}}
 	}
 
-	out := make([]DailyProfit, 0, maxDays)
+	out := make([]DailyProfit, 0, len(snapshots))
 
 	// 每个快照日 = 次日 0 点快照 - 当日 0 点快照
 	for i := 0; i < len(snapshots)-1; i++ {
@@ -227,9 +235,6 @@ func (s *Service) recentDailyProfits(currentTotal float64) []DailyProfit {
 		Baseline: last.Total,
 	})
 
-	if len(out) > maxDays {
-		out = out[len(out)-maxDays:]
-	}
 	return out
 }
 

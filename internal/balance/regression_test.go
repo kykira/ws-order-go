@@ -371,3 +371,40 @@ func TestNonFiniteAndUnusableValuesDoNotLeak(t *testing.T) {
 		t.Fatalf("summary total = %s, want 45.00", summary.Total)
 	}
 }
+
+func TestSummaryIncludesFullDailyProfitsForCalendar(t *testing.T) {
+	svc := newTestService(t)
+	svc.set("acc-1", Info{Platform: "binance", Total: "1350.00", Futures: "1350.00"})
+
+	svc.saveSnapshotsLocked([]Snapshot{
+		{Date: "2026-10-29", Total: "1000.00", RecordedAt: "2026-10-29T00:00:00+08:00"},
+		{Date: "2026-10-30", Total: "1050.00", RecordedAt: "2026-10-30T00:00:00+08:00"},
+		{Date: "2026-10-31", Total: "1020.00", RecordedAt: "2026-10-31T00:00:00+08:00"},
+		{Date: "2026-11-01", Total: "1100.00", RecordedAt: "2026-11-01T00:00:00+08:00"},
+		{Date: "2026-11-02", Total: "1125.50", RecordedAt: "2026-11-02T00:00:00+08:00"},
+		{Date: "2026-11-03", Total: "1200.00", RecordedAt: "2026-11-03T00:00:00+08:00"},
+		{Date: "2026-11-04", Total: "1300.00", RecordedAt: "2026-11-04T00:00:00+08:00"},
+	})
+
+	summary := svc.Summary()
+	// 7 条快照生成 6 条历史日收益 + 1 条当日实时收益 = 7 条全量记录；recentDays 仍保留最近 5 天。
+	if len(summary.DailyProfits) != 7 {
+		t.Fatalf("len(DailyProfits) = %d, want 7 (%+v)", len(summary.DailyProfits), summary.DailyProfits)
+	}
+	if len(summary.RecentDays) != 5 {
+		t.Fatalf("len(RecentDays) = %d, want 5 (%+v)", len(summary.RecentDays), summary.RecentDays)
+	}
+	if summary.DailyProfits[0].Date != "2026-10-29" || summary.DailyProfits[0].Profit != "50.00" || summary.DailyProfits[0].Baseline != "1000.00" {
+		t.Fatalf("unexpected first daily profit: %+v", summary.DailyProfits[0])
+	}
+	if summary.DailyProfits[1].Date != "2026-10-30" || summary.DailyProfits[1].Profit != "-30.00" {
+		t.Fatalf("unexpected second daily profit: %+v", summary.DailyProfits[1])
+	}
+	last := summary.DailyProfits[len(summary.DailyProfits)-1]
+	if last.Profit != "50.00" || last.Baseline != "1300.00" {
+		t.Fatalf("unexpected today profit: %+v", last)
+	}
+	if summary.RecentDays[0].Date != summary.DailyProfits[2].Date || summary.RecentDays[4].Profit != last.Profit {
+		t.Fatalf("RecentDays should be the trailing 5 items of DailyProfits: recent=%+v all=%+v", summary.RecentDays, summary.DailyProfits)
+	}
+}

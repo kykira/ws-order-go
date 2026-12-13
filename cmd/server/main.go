@@ -21,7 +21,6 @@ import (
 	"github.com/kykira/ws-order-go/internal/orders"
 	"github.com/kykira/ws-order-go/internal/settle"
 	"github.com/kykira/ws-order-go/internal/signals"
-	"github.com/kykira/ws-order-go/internal/tfrealtime"
 	"github.com/kykira/ws-order-go/internal/wsclient"
 	"github.com/kykira/ws-order-go/internal/wsserver"
 )
@@ -39,10 +38,8 @@ func main() {
 	orderClient := order.NewClient(logger)
 	orderClient.SetRecorder(orderStore)
 	balanceSvc := balance.NewService(cfgManager, logger)
-	tfRealtime := tfrealtime.NewService(cfgManager, logger)
 	settleSvc := settle.NewService(cfgManager, logger, orderStore)
 	processor := signals.NewProcessor(cfgManager, logger, orderClient, balanceSvc)
-	processor.SetOddsProvider(tfRealtime)
 	wsMgr := wsclient.NewManager(cfgManager, logger, processor)
 	wsSrv := wsserver.NewServer(cfgManager, logger, processor)
 
@@ -50,8 +47,6 @@ func main() {
 	wsMgr.Sync()
 	// 启动币安账号余额拉取（首次立即拉取，之后每分钟一次）
 	balanceSvc.Start()
-	// 启动 TurboFlow 实时赔率（evt_cfg_*）订阅
-	tfRealtime.Start()
 	// 启动币安事件合约结算对账（胜负/盈亏）
 	settleSvc.Start()
 
@@ -62,7 +57,6 @@ func main() {
 	mux.HandleFunc("/api/orders", handleOrders(orderStore))
 	mux.HandleFunc("/api/settlements", handleSettlements(settleSvc))
 	mux.HandleFunc("/api/balances/summary", handleBalancesSummary(balanceSvc))
-	mux.HandleFunc("/api/tf/realtime", handleTFRealtime(tfRealtime))
 	mux.HandleFunc("/api/ws/connect", handleWSConnect(cfgManager, logger, wsMgr))
 	mux.HandleFunc("/api/ws/disconnect", handleWSDisconnect(cfgManager, logger, wsMgr))
 	mux.HandleFunc("/api/ws/status", handleWSStatus(wsMgr, wsSrv))
@@ -139,7 +133,6 @@ func main() {
 	wsSrv.CloseAll()
 	wsMgr.StopAll()
 	balanceSvc.Stop()
-	tfRealtime.Stop()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -256,17 +249,6 @@ func handleBalancesSummary(svc *balance.Service) http.HandlerFunc {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(svc.Summary())
-	}
-}
-
-func handleTFRealtime(svc *tfrealtime.Service) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		if r.Method != http.MethodGet {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(svc.GetSnapshot())
 	}
 }
 

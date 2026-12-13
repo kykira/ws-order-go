@@ -1,7 +1,307 @@
 document.addEventListener("DOMContentLoaded", async () => {
+  initRhineChrome();
   if (!(await ensureAuth())) return;
   initConfig(); initActions(); initLogs(); initOrders();
 });
+
+// ── Rhine Lab Terminal Chrome (Theme, Clock, Boot Sequence, Section Toggle) ──
+
+let bootRafId = 0;
+let bootHoldTimer = 0;
+let bootCloseTimer = 0;
+
+function isBootEnabled() {
+  try {
+    return localStorage.getItem("rhine.bootEnabled") !== "0";
+  } catch (e) {
+    return true;
+  }
+}
+
+function setBootEnabled(enabled) {
+  try { localStorage.setItem("rhine.bootEnabled", enabled ? "1" : "0"); } catch (e) {}
+  const lbl = $("rl-boot-label");
+  if (lbl) lbl.textContent = enabled ? "BOOT:ON" : "BOOT:OFF";
+}
+
+function dismissRhineBoot(immediate) {
+  const ov = $("rl-boot-overlay");
+  if (bootRafId) { cancelAnimationFrame(bootRafId); bootRafId = 0; }
+  if (bootHoldTimer) { clearTimeout(bootHoldTimer); bootHoldTimer = 0; }
+  if (bootCloseTimer) { clearTimeout(bootCloseTimer); bootCloseTimer = 0; }
+  if (!ov) return;
+  if (immediate) {
+    document.documentElement.removeAttribute("data-boot");
+    ov.classList.remove("is-open", "is-closing");
+    return;
+  }
+  if (!ov.classList.contains("is-open") && document.documentElement.getAttribute("data-boot") !== "on") return;
+  ov.classList.add("is-closing");
+  bootCloseTimer = setTimeout(() => {
+    document.documentElement.removeAttribute("data-boot");
+    ov.classList.remove("is-open", "is-closing");
+  }, 400);
+}
+
+function playRhineBoot() {
+  const ov = $("rl-boot-overlay");
+  if (!ov) return;
+  const reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (reduce) { dismissRhineBoot(true); return; }
+  if (bootRafId) cancelAnimationFrame(bootRafId);
+  if (bootHoldTimer) clearTimeout(bootHoldTimer);
+  if (bootCloseTimer) clearTimeout(bootCloseTimer);
+
+  ov.classList.remove("is-closing");
+  ov.classList.add("is-open");
+  document.documentElement.setAttribute("data-boot", "on");
+
+  // Restart SVG stroke & line CSS animations cleanly on replay
+  ov.querySelectorAll(".rl-boot-path, .rl-boot-line").forEach(node => {
+    node.style.animation = "none";
+    void node.offsetWidth;
+    node.style.animation = "";
+  });
+
+  const bar = $("rl-boot-bar");
+  const pct = $("rl-boot-pct");
+  const st = $("rl-boot-status");
+  const duration = 1150;
+  const start = performance.now();
+  if (st) st.textContent = "DECRYPTING INTERFACE...";
+
+  const step = (now) => {
+    const t = Math.min(1, (now - start) / duration);
+    const eased = 1 - Math.pow(1 - t, 3);
+    const val = Math.round(eased * 100);
+    if (bar) bar.style.width = `${val}%`;
+    if (pct) pct.textContent = `${String(val).padStart(2, "0")}%`;
+    if (st && val >= 70 && val < 100) st.textContent = "SYNCING EXECUTION NODES...";
+    if (t < 1) {
+      bootRafId = requestAnimationFrame(step);
+    } else {
+      bootRafId = 0;
+      if (st) st.textContent = "ACCESS GRANTED // READY";
+      bootHoldTimer = setTimeout(() => dismissRhineBoot(false), 240);
+    }
+  };
+  bootRafId = requestAnimationFrame(step);
+}
+
+function initRhineChrome() {
+  const root = document.documentElement;
+  const btn = $("rl-theme-toggle");
+  const label = $("rl-theme-label");
+  const syncThemeLabel = () => {
+    const dark = root.getAttribute("data-theme") === "dark";
+    if (label) label.textContent = dark ? "DARK" : "LIGHT";
+  };
+  syncThemeLabel();
+  btn?.addEventListener("click", () => {
+    const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+    root.setAttribute("data-theme", next);
+    try { localStorage.setItem("rhine.theme", next); } catch (e) {}
+    syncThemeLabel();
+  });
+
+  // Boot sequence toggle & controls
+  const bootEnabled = isBootEnabled();
+  setBootEnabled(bootEnabled);
+  $("rl-boot-toggle")?.addEventListener("click", () => {
+    const next = !isBootEnabled();
+    setBootEnabled(next);
+    if (next) {
+      playRhineBoot();
+    } else {
+      dismissRhineBoot(true);
+      showToast("已关闭终端开机动画");
+    }
+  });
+  $("rl-boot-enter")?.addEventListener("click", () => dismissRhineBoot(false));
+  $("rl-boot-disable")?.addEventListener("click", () => {
+    setBootEnabled(false);
+    dismissRhineBoot(false);
+    showToast("已关闭终端开机动画");
+  });
+  document.addEventListener("keydown", (e) => {
+    const ov = $("rl-boot-overlay");
+    const active = ov && (ov.classList.contains("is-open") || root.getAttribute("data-boot") === "on");
+    if (!active) return;
+    if (e.key === "Escape" || e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      dismissRhineBoot(false);
+    }
+  });
+
+  const clockEl = $("rl-clock");
+  if (clockEl) {
+    const tick = () => {
+      clockEl.textContent = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+    };
+    tick();
+    setInterval(tick, 1000);
+  }
+
+  initRhineCockpit();
+  initPnlCalendarControls();
+
+  if (bootEnabled) {
+    playRhineBoot();
+  } else {
+    dismissRhineBoot(true);
+  }
+}
+
+let configDirty = false;
+
+function markConfigDirty(dirty) {
+  configDirty = !!dirty;
+  const bar = $("rl-dirty-bar");
+  if (bar) bar.classList.toggle("hidden", !configDirty);
+}
+
+function initRhineCockpit() {
+  const sheets = [...document.querySelectorAll(".rl-sheet[id]")];
+  const railItems = [...document.querySelectorAll(".rl-rail-item[data-nav-target]")];
+  const viewBtns = [...document.querySelectorAll("[data-view-btn]")];
+  let activeSecId = sheets[0]?.id || "sec-assets";
+  let currentView = "all";
+  let observer = null;
+  let visibleSet = new Set();
+  let manualLockUntil = 0;
+
+  const setActiveSection = (secId) => {
+    const target = sheets.find(s => s.id === secId);
+    if (!target) return;
+    activeSecId = secId;
+    const idx = target.getAttribute("data-sec-index") || "01";
+    const curEl = $("rl-rail-counter");
+    if (curEl) curEl.textContent = idx;
+    let activeBtn = null;
+    railItems.forEach(item => {
+      const on = item.getAttribute("data-nav-target") === secId;
+      item.classList.toggle("is-active", on);
+      if (on) activeBtn = item;
+    });
+    if (activeBtn && window.innerWidth < 1024) {
+      const nav = activeBtn.closest(".rl-rail-nav");
+      if (nav && nav.scrollWidth > nav.clientWidth) {
+        const targetLeft = activeBtn.offsetLeft - (nav.clientWidth - activeBtn.offsetWidth) / 2;
+        nav.scrollTo({ left: Math.max(0, targetLeft), behavior: "smooth" });
+      }
+    }
+  };
+
+  const rebuildObserver = () => {
+    if (observer) observer.disconnect();
+    visibleSet = new Set();
+    if (typeof IntersectionObserver !== "function") return;
+    const visibleSheets = sheets.filter(s => !s.classList.contains("is-view-hidden"));
+    observer = new IntersectionObserver((entries) => {
+      entries.forEach(entry => {
+        if (entry.isIntersecting) visibleSet.add(entry.target.id);
+        else visibleSet.delete(entry.target.id);
+      });
+      if (Date.now() < manualLockUntil) return;
+      const first = visibleSheets.find(s => visibleSet.has(s.id));
+      if (first) setActiveSection(first.id);
+    }, { rootMargin: "-14% 0px -58% 0px", threshold: [0, 0.1, 0.35] });
+    visibleSheets.forEach(s => observer.observe(s));
+  };
+
+  const applyViewMode = (mode, persist = true) => {
+    currentView = ["all", "live", "config"].includes(mode) ? mode : "all";
+    if (persist) {
+      try { localStorage.setItem("rhine.view", currentView); } catch (e) {}
+    }
+    viewBtns.forEach(btn => {
+      const on = btn.getAttribute("data-view-btn") === currentView;
+      btn.classList.toggle("is-active", on);
+      btn.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    sheets.forEach(sheet => {
+      const grp = sheet.getAttribute("data-view-group");
+      const hide = currentView !== "all" && grp !== currentView;
+      sheet.classList.toggle("is-view-hidden", hide);
+    });
+    railItems.forEach(item => {
+      const grp = item.getAttribute("data-nav-group");
+      const dim = currentView !== "all" && grp !== currentView;
+      item.classList.toggle("is-dimmed", dim);
+    });
+    const visibleSheets = sheets.filter(s => !s.classList.contains("is-view-hidden"));
+    if (visibleSheets.length && !visibleSheets.some(s => s.id === activeSecId)) {
+      setActiveSection(visibleSheets[0].id);
+    }
+    rebuildObserver();
+  };
+
+  viewBtns.forEach(btn => {
+    btn.addEventListener("click", () => {
+      applyViewMode(btn.getAttribute("data-view-btn") || "all", true);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+  });
+
+  railItems.forEach(item => {
+    item.addEventListener("click", () => {
+      const targetId = item.getAttribute("data-nav-target");
+      const grp = item.getAttribute("data-nav-group");
+      if (!targetId) return;
+      if (currentView !== "all" && currentView !== grp) {
+        applyViewMode("all", true);
+      }
+      const el = $(targetId);
+      if (!el) return;
+      manualLockUntil = Date.now() + 650;
+      setActiveSection(targetId);
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  });
+
+  // Bottom-of-page fallback so the final visible section activates cleanly
+  window.addEventListener("scroll", () => {
+    if (Date.now() < manualLockUntil) return;
+    const nearBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 24;
+    if (!nearBottom) return;
+    const visibleSheets = sheets.filter(s => !s.classList.contains("is-view-hidden"));
+    if (visibleSheets.length) setActiveSection(visibleSheets[visibleSheets.length - 1].id);
+  }, { passive: true });
+
+  // Unsaved bar save button delegates to primary save handler
+  $("rl-dirty-save")?.addEventListener("click", () => $("btn-save-config")?.click());
+
+  // Cmd/Ctrl+S quick save when authenticated
+  document.addEventListener("keydown", (e) => {
+    if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "s") return;
+    const loginOv = $("login-overlay");
+    if (loginOv && !loginOv.classList.contains("hidden")) return;
+    e.preventDefault();
+    $("btn-save-config")?.click();
+  });
+
+  // Track unsaved edits across all config sections
+  const canvas = document.querySelector(".rl-canvas");
+  const onConfigEdit = (e) => {
+    if (e.target?.closest('.rl-sheet[data-view-group="config"]')) {
+      markConfigDirty(true);
+    }
+  };
+  canvas?.addEventListener("input", onConfigEdit);
+  canvas?.addEventListener("change", onConfigEdit);
+
+  let savedView = "all";
+  try { savedView = localStorage.getItem("rhine.view") || "all"; } catch (e) {}
+  applyViewMode(savedView, false);
+}
+
+window.toggleSection = function (btn, selector) {
+  const section = btn?.closest("section");
+  const body = section?.querySelector(selector);
+  if (!body) return;
+  const hidden = body.classList.toggle("hidden");
+  btn.setAttribute("aria-expanded", hidden ? "false" : "true");
+};
 
 let stateTasks = [];
 let stateUpstreams = [];
@@ -18,6 +318,7 @@ async function ensureAuth() {
 }
 
 function showLogin() {
+  dismissRhineBoot(true);
   const ov = $("login-overlay"); if (!ov) return;
   ov.classList.remove("hidden");
   const pwd = $("login-password");
@@ -62,35 +363,312 @@ function initConfig() {
   updateWSStatus();
   setInterval(updateWSStatus, 3000);
   setInterval(() => { loadBalances().catch(console.error); loadSummary().catch(console.error); }, 10000);
-  loadTFRealtime().catch(console.error);
-  setInterval(() => loadTFRealtime().catch(console.error), 2000);
-  $("tfSymbol")?.addEventListener("change", () => renderTFRealtime(stateTFRealtime));
-  $("tfPeriod")?.addEventListener("change", () => renderTFRealtime(stateTFRealtime));
 }
 
-async function loadSummary() {
-  const s = await apiGet("/api/balances/summary");
+let stateSummary = null;
+let pnlViewMode = "calendar";
+let pnlCalYear = new Date().getFullYear();
+let pnlCalMonth = new Date().getMonth() + 1;
+let pnlSelectedDate = "";
+let pnlHeightCleanup = null;
 
+function prefersReducedMotion() {
+  return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+}
+
+function animatePnlStageHeight(mutateFn) {
+  const stage = $("summary-pnl-stage");
+  if (!stage || prefersReducedMotion()) {
+    mutateFn();
+    return;
+  }
+
+  if (pnlHeightCleanup) {
+    pnlHeightCleanup(false);
+    pnlHeightCleanup = null;
+  }
+
+  const startHeight = stage.getBoundingClientRect().height;
+  stage.style.transition = "none";
+  stage.style.height = `${startHeight}px`;
+  stage.classList.add("is-resizing");
+
+  mutateFn();
+
+  stage.style.height = "auto";
+  const endHeight = stage.getBoundingClientRect().height;
+
+  if (Math.abs(endHeight - startHeight) < 1) {
+    stage.style.height = "";
+    stage.style.transition = "";
+    stage.classList.remove("is-resizing");
+    return;
+  }
+
+  stage.style.height = `${startHeight}px`;
+  void stage.offsetHeight;
+  stage.style.transition = "";
+  stage.style.height = `${endHeight}px`;
+
+  let timer = 0;
+  const finish = (resetStyle = true) => {
+    if (timer) { clearTimeout(timer); timer = 0; }
+    stage.removeEventListener("transitionend", onEnd);
+    if (resetStyle) {
+      stage.style.height = "";
+      stage.classList.remove("is-resizing");
+    }
+    if (pnlHeightCleanup === finish) pnlHeightCleanup = null;
+  };
+  const onEnd = (e) => {
+    if (e.target === stage && e.propertyName === "height") finish(true);
+  };
+  pnlHeightCleanup = finish;
+  stage.addEventListener("transitionend", onEnd);
+  timer = setTimeout(() => finish(true), 380);
+}
+
+function replayAnimClass(el, cls) {
+  if (!el || prefersReducedMotion()) return;
+  el.classList.remove("rl-anim-view-in", "rl-anim-slide-prev", "rl-anim-slide-next", "rl-anim-fade-in", "rl-anim-detail-in");
+  void el.offsetWidth;
+  el.classList.add(cls);
+}
+
+function initPnlCalendarControls() {
+  try {
+    const saved = localStorage.getItem("rhine.pnlMode");
+    if (saved === "recent" || saved === "calendar") pnlViewMode = saved;
+  } catch (e) {}
+
+  document.querySelectorAll("[data-pnl-mode]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const mode = btn.getAttribute("data-pnl-mode") === "recent" ? "recent" : "calendar";
+      if (mode === pnlViewMode) return;
+      try { localStorage.setItem("rhine.pnlMode", mode); } catch (e) {}
+      animatePnlStageHeight(() => {
+        pnlViewMode = mode;
+        renderPnlSection();
+      });
+      const targetView = $(mode === "calendar" ? "summary-daily-calendar" : "summary-daily-list");
+      replayAnimClass(targetView, "rl-anim-view-in");
+    });
+  });
+
+  const shiftMonth = (delta) => {
+    let y = pnlCalYear;
+    let m = pnlCalMonth + delta;
+    while (m < 1) { m += 12; y -= 1; }
+    while (m > 12) { m -= 12; y += 1; }
+    animatePnlStageHeight(() => {
+      pnlCalYear = y;
+      pnlCalMonth = m;
+      pnlSelectedDate = "";
+      renderPnlCalendar();
+    });
+    replayAnimClass($("pnl-cal-grid"), delta < 0 ? "rl-anim-slide-prev" : "rl-anim-slide-next");
+    replayAnimClass($("pnl-cal-summary"), "rl-anim-fade-in");
+  };
+
+  $("pnl-cal-prev")?.addEventListener("click", () => shiftMonth(-1));
+  $("pnl-cal-next")?.addEventListener("click", () => shiftMonth(1));
+  $("pnl-cal-today")?.addEventListener("click", () => {
+    const now = new Date();
+    const targetY = now.getFullYear();
+    const targetM = now.getMonth() + 1;
+    if (pnlCalYear === targetY && pnlCalMonth === targetM) return;
+    const goingBack = (targetY * 12 + targetM) < (pnlCalYear * 12 + pnlCalMonth);
+    animatePnlStageHeight(() => {
+      pnlCalYear = targetY;
+      pnlCalMonth = targetM;
+      pnlSelectedDate = "";
+      renderPnlCalendar();
+    });
+    replayAnimClass($("pnl-cal-grid"), goingBack ? "rl-anim-slide-prev" : "rl-anim-slide-next");
+    replayAnimClass($("pnl-cal-summary"), "rl-anim-fade-in");
+  });
+
+  $("pnl-cal-grid")?.addEventListener("click", (e) => {
+    const cell = e.target.closest(".rl-cal-cell[data-cal-date]");
+    if (!cell) return;
+    const date = cell.getAttribute("data-cal-date") || "";
+    const opening = pnlSelectedDate !== date;
+    animatePnlStageHeight(() => {
+      pnlSelectedDate = opening ? date : "";
+      renderPnlCalendar();
+    });
+    if (opening) replayAnimClass($("pnl-cal-detail"), "rl-anim-detail-in");
+  });
+
+  renderPnlSection();
+}
+
+function formatCalCellProfit(val) {
+  const v = Math.abs(val) < 0.005 ? 0 : val;
+  const sign = v >= 0 ? "+" : "-";
+  const abs = Math.abs(v);
+  if (abs >= 10000) return `${sign}${(abs / 1000).toFixed(1)}k`;
+  if (abs >= 1000) return `${sign}${Math.round(abs)}`;
+  if (abs >= 100) return `${sign}${abs.toFixed(1)}`;
+  return `${sign}${abs.toFixed(2)}`;
+}
+
+function formatSignedMoney(val) {
+  const v = Math.abs(val) < 0.005 ? 0 : val;
+  const sign = v >= 0 ? "+" : "-";
+  return `${sign}${Math.abs(v).toFixed(2)}`;
+}
+
+function renderPnlSection() {
+  const isCal = pnlViewMode === "calendar";
+  const titleEl = $("summary-pnl-title");
+  if (titleEl) {
+    titleEl.textContent = isCal ? "MONTHLY PNL // 月度收益日历" : "RECENT 5D PNL // 最近 5 日收益";
+  }
+  const sw = $("rl-pnl-switch");
+  if (sw) sw.setAttribute("data-active", pnlViewMode);
+  document.querySelectorAll("[data-pnl-mode]").forEach(btn => {
+    const on = btn.getAttribute("data-pnl-mode") === pnlViewMode;
+    btn.classList.toggle("is-active", on);
+    btn.setAttribute("aria-selected", on ? "true" : "false");
+  });
+  $("summary-daily-list")?.classList.toggle("hidden", isCal);
+  $("summary-daily-calendar")?.classList.toggle("hidden", !isCal);
+
+  renderRecentDailyList();
+  renderPnlCalendar();
+}
+
+function renderRecentDailyList() {
   const listEl = $("summary-daily-list");
   if (!listEl) return;
-  const days = Array.isArray(s.recentDays) ? s.recentDays : [];
+  if (!stateSummary) { listEl.textContent = "--"; return; }
+  const days = Array.isArray(stateSummary.recentDays) ? stateSummary.recentDays : [];
   if (!days.length) {
-    listEl.innerHTML = '<div class="text-xs text-gray-400">等待 24 点记录基准</div>';
+    listEl.innerHTML = '<div class="rl-empty-box">WAITING // 等待 24 点记录基准</div>';
     return;
   }
   listEl.innerHTML = days.map(d => {
     const profit = parseFloat(d.profit) || 0;
     const isPos = profit >= 0;
-    const badge = isPos
-      ? "bg-emerald-50 text-emerald-600 ring-1 ring-emerald-100"
-      : "bg-red-50 text-red-500 ring-1 ring-red-100";
     const sign = isPos ? "+" : "";
-    return `<div class="flex items-center justify-between rounded-lg bg-gray-50/80 px-3 py-2">
-      <span class="text-xs font-medium text-gray-600">${d.date}</span>
-      <span class="text-[10px] text-gray-400">基准 ${d.baseline}</span>
-      <span class="text-xs font-semibold px-2 py-0.5 rounded-full ${badge}">${sign}${d.profit}</span>
+    return `<div class="rl-daily-row">
+      <span class="rl-daily-date">${esc(d.date)}</span>
+      <span class="rl-daily-base">BASE ${esc(d.baseline)}</span>
+      <span class="rl-daily-profit ${isPos ? "is-up" : "is-down"}">${sign}${esc(d.profit)}</span>
     </div>`;
   }).join("");
+}
+
+function renderPnlCalendar() {
+  const gridEl = $("pnl-cal-grid");
+  const monthEl = $("pnl-cal-month");
+  const sumEl = $("pnl-cal-summary");
+  const todayBtn = $("pnl-cal-today");
+  const detailEl = $("pnl-cal-detail");
+  if (!gridEl) return;
+
+  const pad2 = n => String(n).padStart(2, "0");
+  const ym = `${pnlCalYear}-${pad2(pnlCalMonth)}`;
+  if (monthEl) monthEl.textContent = ym;
+
+  const now = new Date();
+  const todayStr = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+  const isCurrentMonth = pnlCalYear === now.getFullYear() && pnlCalMonth === (now.getMonth() + 1);
+  if (todayBtn) todayBtn.disabled = isCurrentMonth;
+
+  const allDays = Array.isArray(stateSummary?.dailyProfits)
+    ? stateSummary.dailyProfits
+    : (Array.isArray(stateSummary?.recentDays) ? stateSummary.recentDays : []);
+  const dayMap = new Map();
+  allDays.forEach(d => {
+    if (d && d.date) dayMap.set(String(d.date), d);
+  });
+
+  const monthPrefix = `${ym}-`;
+  let monthSum = 0;
+  let recordedDays = 0;
+  let winDays = 0;
+  let lossDays = 0;
+  dayMap.forEach((d, date) => {
+    if (!date.startsWith(monthPrefix)) return;
+    const p = parseFloat(d.profit) || 0;
+    monthSum += p;
+    recordedDays += 1;
+    if (p >= 0) winDays += 1;
+    else lossDays += 1;
+  });
+
+  if (sumEl) {
+    if (recordedDays > 0) {
+      const isPos = monthSum >= -0.0049;
+      sumEl.innerHTML = `<span class="rl-cal-sum-label">当月总收益</span>` +
+        `<span class="rl-cal-sum-val ${isPos ? "is-up" : "is-down"}">${formatSignedMoney(monthSum)} USDT</span>` +
+        `<span class="rl-cal-sum-meta">${recordedDays}天 · 盈${winDays}/亏${lossDays}</span>`;
+    } else {
+      sumEl.innerHTML = `<span class="rl-cal-sum-label">当月总收益</span>` +
+        `<span class="rl-cal-sum-val is-muted">暂无记录</span>`;
+    }
+  }
+
+  const firstDow = (new Date(pnlCalYear, pnlCalMonth - 1, 1).getDay() + 6) % 7; // Mon=0 .. Sun=6
+  const daysInMonth = new Date(pnlCalYear, pnlCalMonth, 0).getDate();
+  const totalCells = Math.ceil((firstDow + daysInMonth) / 7) * 7;
+  const cells = [];
+
+  for (let i = 0; i < firstDow; i++) {
+    cells.push('<div class="rl-cal-cell is-empty" aria-hidden="true"></div>');
+  }
+
+  for (let day = 1; day <= daysInMonth; day++) {
+    const dateStr = `${ym}-${pad2(day)}`;
+    const rec = dayMap.get(dateStr);
+    const isToday = dateStr === todayStr;
+    const isSelected = pnlSelectedDate === dateStr;
+    if (rec) {
+      const profit = parseFloat(rec.profit) || 0;
+      const isPos = profit >= -0.0049;
+      const cls = `rl-cal-cell is-has-data ${isPos ? "is-up" : "is-down"}${isToday ? " is-today" : ""}${isSelected ? " is-selected" : ""}`;
+      const exact = formatSignedMoney(profit);
+      const tip = `${dateStr} | 收益 ${exact} USDT | 基准 ${rec.baseline || "0.00"}`;
+      cells.push(`<button type="button" class="${cls}" data-cal-date="${dateStr}" title="${esc(tip)}">` +
+        `<span class="rl-cal-day">${day}</span>` +
+        `<span class="rl-cal-val">${esc(formatCalCellProfit(profit))}</span>` +
+      `</button>`);
+    } else {
+      const cls = `rl-cal-cell is-nodata${isToday ? " is-today" : ""}`;
+      cells.push(`<div class="${cls}">` +
+        `<span class="rl-cal-day">${day}</span>` +
+        `<span class="rl-cal-val">—</span>` +
+      `</div>`);
+    }
+  }
+
+  const trailing = totalCells - firstDow - daysInMonth;
+  for (let i = 0; i < trailing; i++) {
+    cells.push('<div class="rl-cal-cell is-empty" aria-hidden="true"></div>');
+  }
+  gridEl.innerHTML = cells.join("");
+
+  if (detailEl) {
+    const selRec = pnlSelectedDate && pnlSelectedDate.startsWith(monthPrefix) ? dayMap.get(pnlSelectedDate) : null;
+    if (selRec) {
+      const p = parseFloat(selRec.profit) || 0;
+      const isPos = p >= -0.0049;
+      detailEl.classList.remove("hidden");
+      detailEl.innerHTML = `<span class="rl-mono font-semibold" style="color:var(--rl-ink)">${esc(selRec.date)}</span>` +
+        `<span class="rl-mono" style="color:var(--rl-ink-3)">基准 ${esc(selRec.baseline)}</span>` +
+        `<span class="rl-cal-detail-val ${isPos ? "is-up" : "is-down"}">当日收益 ${formatSignedMoney(p)} USDT</span>`;
+    } else {
+      detailEl.classList.add("hidden");
+      detailEl.innerHTML = "";
+    }
+  }
+}
+
+async function loadSummary() {
+  stateSummary = await apiGet("/api/balances/summary");
+  renderPnlSection();
 }
 
 async function loadBalances() {
@@ -101,12 +679,12 @@ async function loadBalances() {
     if (info.error) {
       el.textContent = "余额 ⚠️";
       el.title = info.error;
-      el.className = "text-[10px] px-1.5 py-0.5 rounded-full bg-red-50 text-red-600 border border-red-200";
+      el.className = "rl-tag rl-tag-down";
       continue;
     }
     el.textContent = `总 ${info.total || "0.00"}`;
     el.title = `总 ${info.total || "0.00"} · 更新 ${new Date(info.updatedAt).toLocaleTimeString()}`;
-    el.className = "text-[10px] px-1.5 py-0.5 rounded-full bg-green-50 text-green-700 border border-green-200";
+    el.className = "rl-tag rl-tag-up";
   }
 
   const balanceTasks = enabledBalanceTasks();
@@ -117,10 +695,68 @@ async function loadBalances() {
     return sum + (parseFloat(info.total) || 0);
   }, 0);
   const totalEl = $("summary-total");
-  if (totalEl) totalEl.textContent = entries.length ? `${total.toFixed(2)} USDT` : "--";
+  if (totalEl) renderRollingTotal(totalEl, entries.length ? total : null);
 
   const tagsEl = $("summary-account-count");
   if (tagsEl) tagsEl.innerHTML = renderBalanceTags(data || {}, balanceTasks);
+}
+
+let lastTotalAsset = null;
+let lastTotalPattern = "";
+let deltaHideTimer = 0;
+
+function renderRollingTotal(el, value) {
+  if (value === null || !Number.isFinite(value)) {
+    lastTotalAsset = null;
+    lastTotalPattern = "";
+    el.textContent = "--";
+    return;
+  }
+
+  // Show brief delta badge when total asset changes across polls
+  const deltaEl = $("summary-total-delta");
+  if (deltaEl && lastTotalAsset !== null) {
+    const diff = value - lastTotalAsset;
+    if (Math.abs(diff) >= 0.005) {
+      const isUp = diff > 0;
+      deltaEl.textContent = `${isUp ? "+" : ""}${diff.toFixed(2)}`;
+      deltaEl.className = `rl-delta-badge ${isUp ? "is-up" : "is-down"}`;
+      if (deltaHideTimer) clearTimeout(deltaHideTimer);
+      deltaHideTimer = setTimeout(() => deltaEl.classList.add("hidden"), 5000);
+    }
+  }
+  lastTotalAsset = value;
+
+  const formatted = value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const pattern = formatted.replace(/\d/g, "D");
+  const digits = [];
+  for (const ch of formatted) if (/\d/.test(ch)) digits.push(Number(ch));
+
+  const applyOffsets = (stagger) => {
+    const strips = el.querySelectorAll(".rl-roll-strip");
+    strips.forEach((strip, idx) => {
+      const d = digits[idx] ?? 0;
+      strip.style.transitionDelay = stagger ? `${idx * 24}ms` : "0ms";
+      strip.style.transform = `translateY(-${(d * 1.18).toFixed(4)}em)`;
+    });
+  };
+
+  if (pattern === lastTotalPattern && el.querySelector(".rl-roll-wrap")) {
+    applyOffsets(false);
+    return;
+  }
+
+  lastTotalPattern = pattern;
+  const digitStack = "0123456789".split("").map(n => `<span class="rl-roll-digit">${n}</span>`).join("");
+  const charsHtml = [...formatted].map(ch => {
+    if (/\d/.test(ch)) {
+      return `<span class="rl-roll-slot"><span class="rl-roll-strip">${digitStack}</span></span>`;
+    }
+    return `<span class="rl-roll-sep">${esc(ch)}</span>`;
+  }).join("");
+
+  el.innerHTML = `<span class="rl-roll-wrap" aria-label="${esc(formatted)} USDT"><span class="rl-roll-digits">${charsHtml}</span><span class="rl-roll-unit">USDT</span></span>`;
+  requestAnimationFrame(() => requestAnimationFrame(() => applyOffsets(true)));
 }
 
 // 有余额来源的平台：必须与后端 balance.FetchAll 支持的账号类型保持一致，
@@ -135,68 +771,21 @@ function enabledBalanceTasks() {
 
 function renderBalanceTags(data, tasks) {
   tasks = tasks || enabledBalanceTasks();
-  if (!tasks.length) return '<span class="text-gray-400">暂无余额账号</span>';
+  if (!tasks.length) return '<span class="rl-sec-meta">NO BALANCE ACCOUNTS // 暂无余额账号</span>';
   return tasks.map(t => {
     const info = data[t.id];
     const hasError = info && info.error;
     const amount = !info ? "--" : (hasError ? "余额⚠️" : `${info.total || "0.00"} USDT`);
-    const typeStyles = {
-      binance: "bg-yellow-50 text-yellow-700 border-yellow-200",
-      turboflow: "bg-purple-50 text-purple-700 border-purple-200",
-      hibt: "bg-blue-50 text-blue-700 border-blue-200",
-      raw: "bg-gray-50 text-gray-600 border-gray-200"
-    };
-    const typeCls = typeStyles[t.type] || typeStyles.raw;
-    const tagCls = hasError ? "bg-red-50 border-red-200" : "bg-white border-gray-200";
+    const typeCls = `rl-tag-${["binance", "turboflow", "hibt"].includes(t.type) ? t.type : "raw"}`;
     const title = hasError ? ` title="${esc(info.error)}"` : "";
-    return `<span class="inline-flex items-center gap-1.5 rounded-full border px-2 py-1 shadow-sm ${tagCls}"${title}>
-      <span class="text-[11px] font-semibold text-gray-800">${esc(t.name)}</span>
-      <span class="rounded-full border px-1.5 py-px text-[9px] font-medium uppercase tracking-wide ${typeCls}">${esc(t.type)}</span>
-      <span class="font-mono text-[11px] font-semibold ${hasError ? "text-red-600" : "text-emerald-600"}">${esc(amount)}</span>
+    return `<span class="rl-balance-chip ${hasError ? "is-error" : ""}"${title}>
+      <span class="rl-balance-chip-name">${esc(t.name)}</span>
+      <span class="rl-tag ${typeCls}">${esc(t.type)}</span>
+      <span class="rl-balance-chip-val">${esc(amount)}</span>
     </span>`;
   }).join("");
 }
 
-let stateTFRealtime = null;
-
-async function loadTFRealtime() {
-  stateTFRealtime = await apiGet("/api/tf/realtime");
-  renderTFRealtime(stateTFRealtime);
-}
-
-function renderTFRealtime(data) {
-  const statusEl = $("tf-stream-status");
-  const symbolEl = $("tfSymbol");
-  const periodEl = $("tfPeriod");
-  const symbol = symbolEl?.value || "BTCUSDT";
-  const period = parseInt(periodEl?.value || "900", 10);
-
-  const pairs = data?.pairs || {};
-  const pair = pairs[symbol];
-  const option = (pair?.options || []).find(o => +o.duration === period);
-
-  if (statusEl) {
-    const connected = !!data?.connected;
-    const err = data?.lastError || "";
-    statusEl.textContent = connected ? "已连接" : (err ? `未连接: ${err}` : "未连接");
-    statusEl.className = connected
-      ? "inline-flex items-center text-[10px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-600 border border-emerald-200"
-      : "inline-flex items-center text-[10px] px-2 py-0.5 rounded-full bg-red-50 text-red-500 border border-red-200";
-    statusEl.title = err;
-  }
-
-  const updatedEl = $("tf-updated");
-  if (updatedEl) {
-    const t = pair?.updatedAt || data?.updatedAt;
-    updatedEl.textContent = t ? `更新 ${new Date(t).toLocaleTimeString()}` : "--";
-  }
-
-  setText("tf-up-rate", option?.upRate || "--");
-  setText("tf-down-rate", option?.downRate || "--");
-  setText("tf-amount-limit", option ? `${option.minAmount || "--"} / ${option.maxAmount || "--"}` : "-- / --");
-  setText("tf-status", option ? `${option.status || "--"} / ${pair?.enabled ? "enabled" : "disabled"}` : "--");
-
-}
 
 function setText(id, value) {
   const el = $(id);
@@ -221,6 +810,7 @@ async function loadConfig() {
   renderTasks(stateTasks);
   stateStrategies = normalizeStrategies(c);
   renderStrategies(stateStrategies);
+  markConfigDirty(false);
   loadBalances().catch(console.error);
   loadSummary().catch(console.error);
 }
@@ -242,15 +832,17 @@ function initActions() {
       const sel = $("dispatchMode"); if (sel) sel.value = ["all","random","weighted"].includes(c.dispatch)?c.dispatch:"round-robin";
       stateTasks = normalizeTasks(c); renderTasks(stateTasks);
       stateStrategies = normalizeStrategies(c); renderStrategies(stateStrategies);
+      markConfigDirty(true);
       log("JSON 已导入");
     } catch(e) { alert("解析失败: "+e.message); }
   });
-  $("btn-add-task")?.addEventListener("click", () => { stateTasks = collectTasks(); stateTasks.push(defaultTask()); renderTasks(stateTasks); });
-  $("btn-add-account")?.addEventListener("click", () => { stateTasks = collectTasks(); stateTasks.push(defaultTask()); renderTasks(stateTasks); });
-  $("btn-add-strategy")?.addEventListener("click", () => { stateStrategies = collectStrategies(); stateStrategies.push(defaultStrategy()); renderStrategies(stateStrategies); });
+  $("btn-add-task")?.addEventListener("click", () => { stateTasks = collectTasks(); stateTasks.push(defaultTask()); renderTasks(stateTasks); markConfigDirty(true); });
+  $("btn-add-account")?.addEventListener("click", () => { stateTasks = collectTasks(); stateTasks.push(defaultTask()); renderTasks(stateTasks); markConfigDirty(true); });
+  $("btn-add-strategy")?.addEventListener("click", () => { stateStrategies = collectStrategies(); stateStrategies.push(defaultStrategy()); renderStrategies(stateStrategies); markConfigDirty(true); });
   $("btn-add-upstream")?.addEventListener("click", () => {
     stateUpstreams.push({ id:rid("up"), name:"", wsUrl:"", wsKey:"", enabled:false });
     renderUpstreams(stateUpstreams);
+    markConfigDirty(true);
   });
   $("wsServerPath")?.addEventListener("input", updateWSEndpoint);
   $("wsServerKey")?.addEventListener("input", updateWSEndpoint);
@@ -293,7 +885,6 @@ function n(t) {
   return { id: String(t.id||"").trim()||rid("acct"), name: String(t.name||"").trim()||"Account", enabled: t.enabled!==false,
     type: String(t.type||"binance").trim(), auth,
     symbols: t.symbols && typeof t.symbols === "object" ? t.symbols : {},
-    minOdds: String(t.minOdds||"").trim(),
     randomDelaySeconds: String(t.randomDelaySeconds||"").trim(),
     timeRanges: ctr(t.timeRanges),
     expiresAt: +t.expiresAt||0,
@@ -336,8 +927,9 @@ window.syncBinanceAuthFields = function(input) {
 // ── Upstream Render ──
 
 function renderUpstreams(us) {
+  setText("rl-nav-upstreams", String(us?.length || 0));
   const c = $("upstreams-container"); if (!c) return;
-  if (!us?.length) { c.innerHTML = '<div class="text-[11px] text-gray-400">暂无上游，点击"+ 上游"添加</div>'; return; }
+  if (!us?.length) { c.innerHTML = '<div class="rl-empty-box">NO UPSTREAM NODES // 暂无上游，点击"+ 上游"添加</div>'; return; }
   c.innerHTML = us.map(u => upstreamCard(u)).join("\n");
   // Bind delete buttons
   c.querySelectorAll('[data-action="delete-upstream"]').forEach(btn => {
@@ -345,20 +937,23 @@ function renderUpstreams(us) {
       const id = btn.getAttribute("data-upstream-id");
       stateUpstreams = stateUpstreams.filter(u => u.id !== id);
       renderUpstreams(stateUpstreams);
+      markConfigDirty(true);
     });
   });
 }
 
 function upstreamCard(u) {
   const id = u.id;
-  return `<div class="border rounded-lg p-3 bg-white" data-upstream-card data-upstream-id="${id}">
-    <div class="flex items-center gap-2 flex-wrap">
-      <input class="border rounded px-2 py-1 text-xs font-semibold" style="width:7rem" data-field="name" value="${esc(u.name)}" placeholder="名称" />
-      <input class="border rounded px-2 py-1 text-xs flex-1" style="min-width:14rem" data-field="wsUrl" value="${esc(u.wsUrl)}" placeholder="wss://host:port/ws" />
-      <input class="border rounded px-2 py-1 text-xs" style="width:7rem" data-field="wsKey" value="${esc(u.wsKey)}" placeholder="密钥(可选)" />
-      <label class="switch-label"><span class="text-[11px] text-gray-500">启用</span><span class="switch"><input type="checkbox" data-field="enabled" ${u.enabled?"checked":""} /><span class="switch-track"></span></span></label>
-      <span class="inline-flex items-center text-[11px] px-2 py-0.5 rounded-full border bg-gray-100 text-gray-500" data-upstream-status="${id}">-</span>
-      <button class="border border-red-200 rounded px-2 py-1 text-[11px] bg-white text-red-600 hover:bg-red-50" data-action="delete-upstream" data-upstream-id="${id}">✕</button>
+  return `<div class="rl-upstream-row" data-upstream-card data-upstream-id="${id}">
+    <div class="rl-upstream-grid">
+      <input class="rl-input font-semibold rl-upstream-name" data-field="name" value="${esc(u.name)}" placeholder="节点名称" />
+      <input class="rl-input rl-mono rl-upstream-url" data-field="wsUrl" value="${esc(u.wsUrl)}" placeholder="wss://host:port/ws" />
+      <input class="rl-input rl-mono rl-upstream-key" data-field="wsKey" value="${esc(u.wsKey)}" placeholder="密钥(可选)" />
+      <div class="rl-upstream-ctrl">
+        <label class="switch-label"><span>启用</span><span class="switch"><input type="checkbox" data-field="enabled" ${u.enabled?"checked":""} /><span class="switch-track"></span></span></label>
+        <span class="rl-status-pill" data-upstream-status="${id}">-</span>
+        <button class="rl-btn rl-btn-sm rl-btn-danger" data-action="delete-upstream" data-upstream-id="${id}">✕</button>
+      </div>
     </div>
   </div>`;
 }
@@ -366,8 +961,9 @@ function upstreamCard(u) {
 // ── Render ──
 
 function renderTasks(ts) {
+  setText("rl-nav-accounts", String(ts?.length || 0));
   const c = $("tasks-container"); if (!c) return;
-  if (!ts?.length) { c.innerHTML = '<div class="bg-white border rounded-lg p-6 text-center text-xs text-gray-400">暂无账号，点击"+ 账号"添加</div>'; return; }
+  if (!ts?.length) { c.innerHTML = '<div class="rl-empty-box">NO EXECUTION DOSSIERS // 暂无账号，点击"+ 账号"添加</div>'; return; }
   c.innerHTML = ts.map((t,i) => card(t,i+1)).join("\n");
   initCountdowns(); bind(c);
 }
@@ -385,88 +981,81 @@ function authDisplayValue(t) {
 }
 
 function platformBadge(type) {
-  const map = {
-    binance: "bg-yellow-50 text-yellow-700 border-yellow-200",
-    hibt: "bg-blue-50 text-blue-700 border-blue-200",
-    turboflow: "bg-purple-50 text-purple-700 border-purple-200"
-  };
-  const cls = map[type] || "bg-gray-50 text-gray-600 border-gray-200";
-  return `<span class="inline-flex items-center text-[10px] px-1.5 py-0.5 rounded-full border ${cls}">${esc(type)}</span>`;
+  const cls = ["binance", "hibt", "turboflow"].includes(type) ? `rl-tag-${type}` : "rl-tag-raw";
+  return `<span class="rl-tag ${cls}">${esc(type)}</span>`;
 }
 
 function card(t, idx) {
   const id = t.id;
-  return `<div class="bg-white border rounded-lg p-3 space-y-2.5" data-task-card="1" data-task-id="${id}">
+  const code = String(idx).padStart(2, "0");
+  return `<div class="rl-dossier-card ${t.enabled ? "is-enabled" : ""} space-y-2.5" data-task-card="1" data-task-id="${id}">
     <!-- Header -->
-    <div class="flex items-center justify-between gap-2 pb-2 border-b" style="border-color:var(--gl)">
-      <div class="flex items-center gap-2">
-        <span class="inline-flex items-center justify-center w-6 h-6 text-[11px] font-bold rounded" style="background:var(--gl);color:var(--gt)">#${idx}</span>
-        <input class="border rounded px-2 py-1 text-xs font-semibold w-28" data-field="name" value="${esc(t.name)}" />
+    <div class="rl-dossier-head">
+      <div class="rl-dossier-identity">
+        <span class="rl-index-stamp">#${code}</span>
+        <input class="rl-input font-semibold rl-dossier-name" data-field="name" value="${esc(t.name)}" />
         ${platformBadge(t.type)}
-        ${(t.enabled && hasBalanceSource(t.type)) ? `<span id="balance-${id}" class="text-[10px] px-1.5 py-0.5 rounded-full bg-green-50 text-green-700 border border-green-200">--</span>` : ""}
+        ${(t.enabled && hasBalanceSource(t.type)) ? `<span id="balance-${id}" class="rl-tag rl-tag-up">--</span>` : ""}
         <span id="countdown-${id}" class="countdown hidden"></span>
-        <label class="switch-label"><span class="switch"><input type="checkbox" data-field="enabled" ${t.enabled?"checked":""} /><span class="switch-track"></span></span></label>
+        <label class="switch-label"><span class="switch"><input type="checkbox" data-field="enabled" ${t.enabled?"checked":""} onchange="this.closest('.rl-dossier-card')?.classList.toggle('is-enabled', this.checked)" /><span class="switch-track"></span></span></label>
       </div>
-      <div class="flex items-center gap-1 flex-wrap">
-        <button class="border rounded px-2 py-1 text-[10px] bg-yellow-50 text-yellow-700 hover:bg-yellow-100" onclick="promptImportPlatformToken('${id}','binance')">币安Token</button>
-        <button class="border rounded px-2 py-1 text-[10px] bg-blue-50 text-blue-700 hover:bg-blue-100" onclick="promptImportPlatformToken('${id}','hibt')">HIBT Token</button>
-        <button class="border rounded px-2 py-1 text-[10px] bg-purple-50 text-purple-700 hover:bg-purple-100" onclick="promptImportPlatformToken('${id}','turboflow')">TurboFlow Token</button>
-        <button class="rounded px-2 py-1 text-[11px] font-medium text-white" style="background:var(--g)" data-action="test-buy" data-task-id="${id}">BUY</button>
-        <button class="border rounded px-2 py-1 text-[11px] bg-white hover:bg-gray-50" data-action="test-sell" data-task-id="${id}">SELL</button>
-        <button class="border border-red-200 rounded px-2 py-1 text-[11px] bg-white text-red-600 hover:bg-red-50" data-action="delete" data-task-id="${id}">✕</button>
+      <div class="rl-dossier-actions">
+        <button class="rl-btn rl-btn-sm rl-btn-binance" onclick="promptImportPlatformToken('${id}','binance')">币安 Token</button>
+        <button class="rl-btn rl-btn-sm rl-btn-hibt" onclick="promptImportPlatformToken('${id}','hibt')">HIBT Token</button>
+        <button class="rl-btn rl-btn-sm rl-btn-turboflow" onclick="promptImportPlatformToken('${id}','turboflow')">TF Token</button>
+        <button class="rl-btn rl-btn-sm rl-btn-buy" data-action="test-buy" data-task-id="${id}">▲ BUY</button>
+        <button class="rl-btn rl-btn-sm rl-btn-sell" data-action="test-sell" data-task-id="${id}">▼ SELL</button>
+        <button class="rl-btn rl-btn-sm rl-btn-danger" data-action="delete" data-task-id="${id}">✕</button>
       </div>
     </div>
 
     <!-- Row: Platform & Auth -->
-    <div class="flex gap-2 items-end">
-      <div style="width:8rem"><label class="block text-[11px] text-gray-500 mb-0.5">平台</label><select class="border rounded w-full px-2 py-1 text-xs bg-white" data-field="type" onchange="onAccountTypeChange(this)">${["binance","hibt","turboflow","raw"].map(m=>`<option ${t.type===m?"selected":""}>${m}</option>`).join("")}</select></div>
-      <div class="flex-1"><label class="block text-[11px] text-gray-500 mb-0.5">Auth</label><textarea class="border rounded w-full px-2 py-1 text-xs font-mono resize-y" rows="3" data-field="auth" placeholder="${esc(authPlaceholder(t.type))}">${esc(authDisplayValue(t))}</textarea></div>
+    <div class="rl-field-row">
+      <div class="rl-field-fixed"><label class="rl-label">平台 // PLATFORM</label><select class="rl-select rl-mono w-full" data-field="type" onchange="onAccountTypeChange(this)">${["binance","hibt","turboflow","raw"].map(m=>`<option ${t.type===m?"selected":""}>${m}</option>`).join("")}</select></div>
+      <div class="rl-field-grow"><label class="rl-label">鉴权 // AUTH PAYLOAD</label><textarea class="rl-textarea rl-mono w-full resize-y" rows="3" data-field="auth" placeholder="${esc(authPlaceholder(t.type))}">${esc(authDisplayValue(t))}</textarea></div>
     </div>
 
-    ${t.type === "binance" ? `<div class="flex gap-2 items-end">
-      <div class="flex-1"><label class="block text-[11px] text-gray-500 mb-0.5">csrftoken</label><input class="border rounded w-full px-2 py-1 text-xs font-mono" data-field="auth-csrftoken" value="${esc(t.auth?.csrftoken||"")}" oninput="syncBinanceAuthFields(this)" /></div>
-      <div class="flex-1"><label class="block text-[11px] text-gray-500 mb-0.5">p20t</label><input class="border rounded w-full px-2 py-1 text-xs font-mono" data-field="auth-p20t" value="${esc(t.auth?.p20t||"")}" oninput="syncBinanceAuthFields(this)" /></div>
-      <div style="width:9rem"><label class="block text-[11px] text-gray-500 mb-0.5">随机延迟(秒)</label><input class="border rounded w-full px-2 py-1 text-xs font-mono" data-field="randomDelaySeconds" value="${esc(t.randomDelaySeconds||"")}" placeholder="如 5 或 3-8" /></div>
+    ${t.type === "binance" ? `<div class="rl-field-row">
+      <div class="rl-field-grow"><label class="rl-label">CSRFTOKEN</label><input class="rl-input rl-mono w-full" data-field="auth-csrftoken" value="${esc(t.auth?.csrftoken||"")}" oninput="syncBinanceAuthFields(this)" /></div>
+      <div class="rl-field-grow"><label class="rl-label">P20T</label><input class="rl-input rl-mono w-full" data-field="auth-p20t" value="${esc(t.auth?.p20t||"")}" oninput="syncBinanceAuthFields(this)" /></div>
+      <div class="rl-field-delay"><label class="rl-label">随机延迟(秒)</label><input class="rl-input rl-mono w-full" data-field="randomDelaySeconds" value="${esc(t.randomDelaySeconds||"")}" placeholder="如 5 或 3-8" /></div>
     </div>` : ""}
 
-    ${t.type === "turboflow" ? `<div class="flex gap-2 items-end">
-      <div style="width:9rem"><label class="block text-[11px] text-gray-500 mb-0.5">最低赔率</label><input class="border rounded w-full px-2 py-1 text-xs font-mono" data-field="minOdds" value="${esc(t.minOdds||"")}" placeholder="如 0.80" /></div>
-      <div class="text-[10px] text-gray-400 mb-1.5">信号触发后最多等 50s：达到阈值立即下单，未达到则 50s 后兜底下单</div>
-    </div>` : ""}
-
-    ${t.type === "raw" ? `<div class="grid gap-2 sm:grid-cols-2">
-      <div><label class="block text-[11px] text-gray-500 mb-0.5">API URL</label><input class="border rounded w-full px-2 py-1 text-xs font-mono" data-field="apiUrl" value="${esc(t.apiUrl)}" placeholder="https://..." /></div>
-      <div><label class="block text-[11px] text-gray-500 mb-0.5">Method</label><select class="border rounded w-full px-2 py-1 text-xs bg-white" data-field="method">${["GET","POST","PUT","DELETE"].map(m=>`<option ${t.method===m?"selected":""}>${m}</option>`).join("")}</select></div>
-      <div class="sm:col-span-2"><label class="block text-[11px] text-gray-500 mb-0.5">Headers</label><textarea class="border rounded w-full px-2 py-1 text-xs font-mono resize-y" rows="3" data-field="headers" placeholder="Key: Value">${esc(t.headers)}</textarea></div>
-      <div class="sm:col-span-2"><label class="block text-[11px] text-gray-500 mb-0.5">Body</label><textarea class="border rounded w-full px-2 py-1 text-xs font-mono resize-y" rows="3" data-field="body" placeholder='{"key":"{{action}}"}'>${esc(t.body)}</textarea></div>
+    ${t.type === "raw" ? `<div class="grid gap-2.5 sm:grid-cols-2">
+      <div><label class="rl-label">API URL</label><input class="rl-input rl-mono w-full" data-field="apiUrl" value="${esc(t.apiUrl)}" placeholder="https://..." /></div>
+      <div><label class="rl-label">METHOD</label><select class="rl-select rl-mono w-full" data-field="method">${["GET","POST","PUT","DELETE"].map(m=>`<option ${t.method===m?"selected":""}>${m}</option>`).join("")}</select></div>
+      <div class="sm:col-span-2"><label class="rl-label">HEADERS</label><textarea class="rl-textarea rl-mono w-full resize-y" rows="3" data-field="headers" placeholder="Key: Value">${esc(t.headers)}</textarea></div>
+      <div class="sm:col-span-2"><label class="rl-label">BODY</label><textarea class="rl-textarea rl-mono w-full resize-y" rows="3" data-field="body" placeholder='{"key":"{{action}}"}'>${esc(t.body)}</textarea></div>
     </div>` : ""}
 
     <!-- Row: signal filtering -->
-    <div class="flex gap-2 items-end">
-      <div style="width:8rem"><label class="block text-[11px] text-gray-500 mb-0.5">跳过信号数</label><input class="border rounded w-full px-2 py-1 text-xs font-mono" data-field="skipSignals" value="${esc(t.skipSignals||0)}" placeholder="0" /></div>
-      <div class="flex-1"><label class="block text-[11px] text-gray-500 mb-0.5">允许的 symbol <span class="text-gray-400">(逗号分隔，留空=全部)</span></label><input class="border rounded w-full px-2 py-1 text-xs font-mono" data-field="allowedSymbols" value="${esc(t.allowedSymbols||"")}" placeholder="如 BTCUSDT,ETHUSDT" /></div>
+    <div class="rl-field-row">
+      <div class="rl-field-fixed"><label class="rl-label">跳过信号数</label><input class="rl-input rl-mono w-full" data-field="skipSignals" value="${esc(t.skipSignals||0)}" placeholder="0" /></div>
+      <div class="rl-field-grow"><label class="rl-label">允许的 SYMBOL <span style="font-weight:400;opacity:.75">(逗号分隔，留空=全部)</span></label><input class="rl-input rl-mono w-full" data-field="allowedSymbols" value="${esc(t.allowedSymbols||"")}" placeholder="如 BTCUSDT,ETHUSDT" /></div>
     </div>
 
     <!-- Row: Time ranges -->
     <div class="flex gap-2 items-start">
-      <div class="flex-1">
-        <label class="block text-[11px] text-gray-500 mb-0.5">⏰ 有效时间段 <span class="text-gray-400">(留空=全天)</span></label>
-        <div class="space-y-1" data-time-ranges="1" data-task-id="${id}">${trHtml(id, t.timeRanges)}</div>
-        <button class="border rounded px-2 py-0.5 text-[10px] bg-white hover:bg-gray-50 mt-1" data-action="add-time-range" data-task-id="${id}">+ 时段</button>
+      <div class="flex-1 min-w-0">
+        <label class="rl-label">有效时间段 // ACTIVE WINDOW <span style="font-weight:400;opacity:.75">(留空=全天)</span></label>
+        <div class="space-y-1.5" data-time-ranges="1" data-task-id="${id}">${trHtml(id, t.timeRanges)}</div>
+        <button class="rl-btn rl-btn-sm mt-1.5" data-action="add-time-range" data-task-id="${id}">+ 时段</button>
       </div>
     </div>
 
     <!-- Row: buy / sell / 过期 -->
-    <div class="flex items-center gap-2 flex-wrap">
-      <div class="flex items-center gap-1"><span class="text-[11px] text-gray-500 flex-shrink-0">buy→</span><input class="border rounded px-2 py-1 text-xs" style="width:5rem" data-field="valueBuy" value="${esc(t.valueBuy)}" placeholder="LONG" /></div>
-      <div class="flex items-center gap-1"><span class="text-[11px] text-gray-500 flex-shrink-0">sell→</span><input class="border rounded px-2 py-1 text-xs" style="width:5rem" data-field="valueSell" value="${esc(t.valueSell)}" placeholder="SHORT" /></div>
+    <div class="rl-dossier-footer">
+      <div class="rl-dossier-buysell">
+        <div class="flex items-center gap-1.5"><span class="rl-sec-meta flex-shrink-0">BUY→</span><input class="rl-input rl-mono rl-dir-input" data-field="valueBuy" value="${esc(t.valueBuy)}" placeholder="LONG" /></div>
+        <div class="flex items-center gap-1.5"><span class="rl-sec-meta flex-shrink-0">SELL→</span><input class="rl-input rl-mono rl-dir-input" data-field="valueSell" value="${esc(t.valueSell)}" placeholder="SHORT" /></div>
+      </div>
       <input type="hidden" data-field="symbols" value="${esc(JSON.stringify(t.symbols||{}))}" />
       <input type="hidden" data-field="expiresAt" value="${t.expiresAt||0}" />
       <div class="expires-row">
         <span id="expires-display-${id}" class="expires-display">${fmtDT(t.expiresAt)}</span>
         <div class="expires-btns">
-          <button class="expires-btn" onclick="setExpires('${id}',1)">+1d</button>
-          <button class="expires-btn" onclick="setExpires('${id}',5)">+5d</button>
+          <button class="expires-btn" onclick="setExpires('${id}',1)">+1D</button>
+          <button class="expires-btn" onclick="setExpires('${id}',5)">+5D</button>
         </div>
         <button class="expires-clear" onclick="setExpires('${id}',0)">清除</button>
       </div>
@@ -505,7 +1094,6 @@ function collectTasks() {
     try { symbols = JSON.parse(g("symbols")||"{}") || {}; } catch { symbols = {}; }
     return { id, name: String(g("name")||"").trim()||id, enabled: gc("enabled"),
       type, auth, symbols,
-      minOdds: String(g("minOdds")||"").trim(),
       randomDelaySeconds: String(g("randomDelaySeconds")||"").trim(),
       timeRanges: colTR(card), expiresAt:+g("expiresAt")||0,
       apiUrl: String(g("apiUrl")||"").trim(), method: String(g("method")||"POST").trim().toUpperCase(),
@@ -563,45 +1151,114 @@ function defaultGroup() { return ng({ id:rid("grp"), name:"新分组", enabled:t
 function defaultStrategy() { return ns({ name:rid("strategy"), enabled:true, groups:[defaultGroup()] }); }
 
 function renderStrategies(ss) {
+  setText("rl-nav-strategies", String(ss?.length || 0));
   const c = $("strategies-container"); if (!c) return;
-  if (!ss?.length) { c.innerHTML = '<div class="text-[11px] text-gray-400">暂无策略，点击"+ 策略"添加</div>'; return; }
+  if (!ss?.length) { c.innerHTML = '<div class="rl-empty-box">NO ROUTING STRATEGIES // 暂无策略，点击"+ 策略"添加</div>'; return; }
   c.innerHTML = ss.map((s,i) => strategyCard(s,i+1)).join("\n");
   bindStrategies(c);
 }
 
 function strategyCard(s, idx) {
+  const code = String(idx).padStart(2, "0");
   const groupsHtml = s.groups.map((g) => groupHtml(g)).join("\n");
-  return `<div class="bg-white border rounded-lg p-3 space-y-2" data-strategy-card data-strategy-id="${s.id}">
-    <div class="flex items-center gap-2 flex-wrap">
-      <span class="inline-flex items-center justify-center w-6 h-6 text-[11px] font-bold rounded" style="background:var(--gl);color:var(--gt)">#${idx}</span>
-      <input class="border rounded px-2 py-1 text-xs font-semibold w-48" data-field="strategy-id" value="${esc(s.id)}" title="策略ID（name/id已统一，直接改这里）" />
-      <label class="switch-label"><span class="text-[11px] text-gray-500">启用</span><span class="switch"><input type="checkbox" data-field="strategy-enabled" ${s.enabled?"checked":""} /><span class="switch-track"></span></span></label>
-      <div class="flex-1"></div>
-      <button class="border rounded px-2 py-1 text-[11px] bg-white hover:bg-gray-50" data-action="add-group" data-strategy-id="${s.id}">+ 分组</button>
-      <button class="border border-red-200 rounded px-2 py-1 text-[11px] bg-white text-red-600 hover:bg-red-50" data-action="delete-strategy" data-strategy-id="${s.id}">✕</button>
+  return `<div class="rl-dossier-card ${s.enabled ? "is-enabled" : ""} space-y-2.5" data-strategy-card data-strategy-id="${s.id}">
+    <div class="rl-strategy-head">
+      <span class="rl-index-stamp">S${code}</span>
+      <input class="rl-input rl-mono font-semibold rl-strategy-id-input" data-field="strategy-id" value="${esc(s.id)}" title="策略ID（name/id已统一，直接改这里）" />
+      <label class="switch-label"><span>启用</span><span class="switch"><input type="checkbox" data-field="strategy-enabled" ${s.enabled?"checked":""} onchange="this.closest('.rl-dossier-card')?.classList.toggle('is-enabled', this.checked)" /><span class="switch-track"></span></span></label>
+      <div class="rl-strategy-actions">
+        <button class="rl-btn rl-btn-sm" data-action="add-group" data-strategy-id="${s.id}">+ 分组</button>
+        <button class="rl-btn rl-btn-sm rl-btn-danger" data-action="delete-strategy" data-strategy-id="${s.id}">✕</button>
+      </div>
     </div>
     <div class="space-y-2" data-groups-container>${groupsHtml}</div>
   </div>`;
 }
 
+window.syncGroupRowState = function(cb) {
+  const tr = cb?.closest("tr");
+  if (tr) tr.classList.toggle("is-checked", !!cb.checked);
+  const gcrd = cb?.closest("[data-group-card]");
+  const badge = gcrd?.querySelector("[data-group-count]");
+  if (badge && gcrd) {
+    const all = gcrd.querySelectorAll("[data-group-account]");
+    const checked = gcrd.querySelectorAll("[data-group-account]:checked");
+    badge.textContent = `${checked.length} / ${all.length} 启用`;
+  }
+};
+
 function groupHtml(g) {
   const opts = [["random","random"],["weighted","weighted"],["round-robin","round-robin(顺序)"],["all","all"]]
     .map(([v,l])=>`<option value="${v}" ${g.dispatch===v?"selected":""}>${l}</option>`).join("");
-  const rows = stateTasks.length
-    ? stateTasks.map(t=>{
-        const binding = (g.accounts||[]).find(a => a.accountId === t.id) || { amount: "" };
-        const checked = (g.accounts||[]).some(a => a.accountId === t.id) ? "checked" : "";
-        return `<div class="flex items-center gap-1.5"><input type="checkbox" data-group-account="${esc(t.id)}" ${checked} /><span class="text-[11px] text-gray-600">${esc(t.name)}</span><input class="border rounded px-1.5 py-0.5 text-[11px]" style="width:3.5rem" placeholder="优先级" title="分组内优先级：数值越大越优先；顺序轮询时同级账号轮流使用，低优先级仅在失败时兜底" data-group-priority="${esc(t.id)}" value="${esc(binding.priority ?? "")}" /><input class="border rounded px-1.5 py-0.5 text-[11px] bg-amber-50" style="width:3rem" placeholder="%" title="动态仓位百分比：金额 = 该账户可用额 × 此百分比（留空=沿用右侧固定金额）" data-group-percent="${esc(t.id)}" value="${esc(binding.percent ?? "")}" /><input class="border rounded px-1.5 py-0.5 text-[11px]" style="width:3.5rem" placeholder="最小仓位" title="最小仓位：当 百分比×可用额 低于此值时，按此金额下单" data-group-minamount="${esc(t.id)}" value="${esc(binding.minAmount ?? "")}" /><input class="border rounded px-1.5 py-0.5 text-[11px]" style="width:3.5rem" placeholder="最大仓位" title="最大仓位：金额上限（留空=不限制）" data-group-maxamount="${esc(t.id)}" value="${esc(binding.maxAmount ?? "")}" /><input class="border rounded px-1.5 py-0.5 text-[11px]" style="width:4rem" data-group-amount="${esc(t.id)}" value="${esc(binding.amount)}" placeholder="金额" /></div>`;
-      }).join("")
-    : '<span class="text-[11px] text-gray-400">暂无账号，请先在账号库添加</span>';
-  return `<div class="border rounded p-2 bg-gray-50" data-group-card data-group-id="${g.id}">
-    <div class="flex items-center gap-2 flex-wrap">
-      <input class="border rounded px-2 py-1 text-xs font-medium w-40 bg-white" data-field="group-name" value="${esc(g.name)}" />
-      <select class="border rounded px-2 py-1 text-xs bg-white" data-field="group-dispatch">${opts}</select>
-      <label class="switch-label"><span class="text-[11px] text-gray-500">启用</span><span class="switch"><input type="checkbox" data-field="group-enabled" ${g.enabled?"checked":""} /><span class="switch-track"></span></span></label>
-      <button class="border border-red-200 rounded px-1.5 py-0.5 text-[10px] bg-white text-red-600 hover:bg-red-50" data-action="delete-group" data-group-id="${g.id}">✕</button>
+  const activeCount = stateTasks.filter(t => (g.accounts||[]).some(a => a.accountId === t.id)).length;
+  const bodyHtml = stateTasks.length
+    ? `<div class="rl-group-table-wrap">
+        <table class="rl-group-table">
+          <colgroup>
+            <col style="width:32%" />
+            <col style="width:12%" />
+            <col style="width:13%" />
+            <col style="width:14%" />
+            <col style="width:14%" />
+            <col style="width:15%" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th>账号 // ACCOUNT</th>
+              <th class="is-num" title="分组内优先级：数值越大越优先；顺序轮询时同级账号轮流使用，低优先级仅在失败时兜底">优先级</th>
+              <th class="is-num" title="动态仓位百分比：金额 = 该账户可用额 × 此百分比（留空=沿用右侧固定金额）">动态 %</th>
+              <th class="is-num" title="最小仓位：当 百分比×可用额 低于此值时，按此金额下单">最小仓位</th>
+              <th class="is-num" title="最大仓位：金额上限（留空=不限制）">最大仓位</th>
+              <th class="is-num" title="固定金额：未填动态百分比时按此金额下单">固定金额</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${stateTasks.map(t => {
+              const binding = (g.accounts||[]).find(a => a.accountId === t.id) || { amount: "" };
+              const isChecked = (g.accounts||[]).some(a => a.accountId === t.id);
+              const typeCls = ["binance", "hibt", "turboflow"].includes(t.type) ? `rl-tag-${t.type}` : "rl-tag-raw";
+              return `<tr class="${isChecked ? "is-checked" : ""}">
+                <td>
+                  <label class="rl-group-acct-label">
+                    <input type="checkbox" data-group-account="${esc(t.id)}" ${isChecked ? "checked" : ""} onchange="syncGroupRowState(this)" />
+                    <span class="rl-group-acct-name" title="${esc(t.name)}">${esc(t.name)}</span>
+                    <span class="rl-tag ${typeCls}">${esc(t.type)}</span>
+                    ${t.enabled ? "" : '<span class="rl-tag rl-tag-muted">停用</span>'}
+                  </label>
+                </td>
+                <td>
+                  <input class="rl-input rl-mono rl-group-num-input" placeholder="0" title="分组内优先级：数值越大越优先；顺序轮询时同级账号轮流使用，低优先级仅在失败时兜底" data-group-priority="${esc(t.id)}" value="${esc(binding.priority ?? "")}" />
+                </td>
+                <td>
+                  <div class="rl-input-unit-wrap">
+                    <input class="rl-input rl-input-accent rl-mono rl-group-num-input" placeholder="--" title="动态仓位百分比：金额 = 该账户可用额 × 此百分比（留空=沿用右侧固定金额）" data-group-percent="${esc(t.id)}" value="${esc(binding.percent ?? "")}" />
+                    <span class="rl-input-unit">%</span>
+                  </div>
+                </td>
+                <td>
+                  <input class="rl-input rl-mono rl-group-num-input" placeholder="--" title="最小仓位：当 百分比×可用额 低于此值时，按此金额下单" data-group-minamount="${esc(t.id)}" value="${esc(binding.minAmount ?? "")}" />
+                </td>
+                <td>
+                  <input class="rl-input rl-mono rl-group-num-input" placeholder="--" title="最大仓位：金额上限（留空=不限制）" data-group-maxamount="${esc(t.id)}" value="${esc(binding.maxAmount ?? "")}" />
+                </td>
+                <td>
+                  <input class="rl-input rl-mono rl-group-num-input" placeholder="--" title="固定金额：未填动态百分比时按此金额下单" data-group-amount="${esc(t.id)}" value="${esc(binding.amount)}" />
+                </td>
+              </tr>`;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>`
+    : '<div class="rl-empty-box mt-2">NO ACCOUNTS // 暂无账号，请先在账号库添加</div>';
+  return `<div class="rl-group-box" data-group-card data-group-id="${g.id}">
+    <div class="rl-group-head">
+      <input class="rl-input font-medium rl-group-name-input" data-field="group-name" value="${esc(g.name)}" />
+      <select class="rl-select rl-mono rl-group-dispatch-select" data-field="group-dispatch">${opts}</select>
+      <label class="switch-label"><span>启用</span><span class="switch"><input type="checkbox" data-field="group-enabled" ${g.enabled?"checked":""} /><span class="switch-track"></span></span></label>
+      <span class="rl-tag rl-tag-muted" data-group-count>${activeCount} / ${stateTasks.length} 启用</span>
+      <button class="rl-btn rl-btn-sm rl-btn-danger rl-group-del" data-action="delete-group" data-group-id="${g.id}">✕</button>
     </div>
-    <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1">${rows}</div>
+    ${bodyHtml}
   </div>`;
 }
 
@@ -617,13 +1274,14 @@ function bindStrategies(container) {
       const id = sidOf(b);
       stateStrategies = stateStrategies.filter(s => s.id !== id);
       renderStrategies(stateStrategies);
+      markConfigDirty(true);
     });
   });
   container.querySelectorAll('[data-action="add-group"]').forEach(b => {
     b.addEventListener("click", () => {
       const id = sidOf(b);
       const st = stateStrategies.find(s => s.id === id);
-      if (st) { st.groups.push(defaultGroup()); renderStrategies(stateStrategies); }
+      if (st) { st.groups.push(defaultGroup()); renderStrategies(stateStrategies); markConfigDirty(true); }
     });
   });
   container.querySelectorAll('[data-action="delete-group"]').forEach(b => {
@@ -631,7 +1289,7 @@ function bindStrategies(container) {
       const gid = b.getAttribute("data-group-id");
       const id = sidOf(b);
       const st = stateStrategies.find(s => s.id === id);
-      if (st) { st.groups = st.groups.filter(g => g.id !== gid); renderStrategies(stateStrategies); }
+      if (st) { st.groups = st.groups.filter(g => g.id !== gid); renderStrategies(stateStrategies); markConfigDirty(true); }
     });
   });
 }
@@ -688,16 +1346,16 @@ async function updateWSStatus() {
     const el = $("ws-server-status");
     if (el) {
       const n = s.wsServerConns||0;
-      el.innerHTML = `接入 <strong class="ml-0.5">${n}</strong>`;
-      el.className = `inline-flex items-center text-[11px] px-2 py-0.5 rounded-full border ${n>0?'bg-green-50 text-green-700 border-green-200':'bg-gray-100 text-gray-500'}`;
+      el.innerHTML = `<span class="rl-diode ${n>0?'is-online':''}"></span><span>接入 <strong class="ml-0.5">${n}</strong></span>`;
+      el.className = `rl-status-pill ${n>0?'is-online':''}`;
     }
     // Update each upstream status
     const items = s.upstream?.items || [];
     items.forEach(u => {
       const st = document.querySelector(`[data-upstream-status="${u.id}"]`);
       if (st) {
-        st.textContent = u.connected ? "已连接" : "未连接";
-        st.className = `inline-flex items-center text-[11px] px-2 py-0.5 rounded-full border ${u.connected?'bg-green-50 text-green-700 border-green-200':'bg-gray-100 text-gray-500'}`;
+        st.innerHTML = `<span class="rl-diode ${u.connected?'is-online':'is-offline'}"></span><span>${u.connected ? "已连接" : "未连接"}</span>`;
+        st.className = `rl-status-pill ${u.connected?'is-online':'is-offline'}`;
       }
     });
   } catch(e) {}
@@ -742,6 +1400,7 @@ function setExpires(tid, days) {
   inp.value=v; disp.textContent=fmtDT(v);
   const t=stateTasks.find(x=>x.id===tid); if(t) t.expiresAt=v;
   updateCD(tid, v);
+  markConfigDirty(true);
 }
 window.setExpires = setExpires;
 function fmtDT(u) { if(!u)return"未设置";const d=new Date(u*1000),p=n=>String(n).padStart(2,"0");return`${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; }
@@ -750,12 +1409,12 @@ function fmtDT(u) { if(!u)return"未设置";const d=new Date(u*1000),p=n=>String
 
 function trHtml(tid, ranges) {
   const rs = ntr(ranges);
-  if (!rs.length) return '<div class="border rounded px-2 py-1 text-xs text-gray-400 bg-gray-50">全天</div>';
+  if (!rs.length) return '<div class="time-range-empty">24H ACTIVE // 全天生效</div>';
   return rs.map((r,i) => `<div class="flex items-center gap-1.5">
-    <input class="border rounded px-2 py-1 text-[11px] w-20" data-time-range-field="start" data-index="${i}" value="${esc(r.start)}" placeholder="09:00" />
-    <span class="text-[11px] text-gray-400">→</span>
-    <input class="border rounded px-2 py-1 text-[11px] w-20" data-time-range-field="end" data-index="${i}" value="${esc(r.end)}" placeholder="17:00" />
-    <button class="border rounded px-1.5 py-0.5 text-[10px] bg-white text-red-600 hover:bg-red-50" data-action="delete-time-range" data-task-id="${tid}" data-index="${i}">✕</button>
+    <input class="rl-input rl-input-sm rl-mono w-20" data-time-range-field="start" data-index="${i}" value="${esc(r.start)}" placeholder="09:00" />
+    <span class="rl-sec-meta">→</span>
+    <input class="rl-input rl-input-sm rl-mono w-20" data-time-range-field="end" data-index="${i}" value="${esc(r.end)}" placeholder="17:00" />
+    <button class="rl-btn rl-btn-sm rl-btn-danger" data-action="delete-time-range" data-task-id="${tid}" data-index="${i}">✕</button>
   </div>`).join("\n");
 }
 
@@ -766,6 +1425,7 @@ function bind(container) {
     const id = b.getAttribute("data-task-id");
     stateTasks = stateTasks.filter(t => t.id !== id);
     renderTasks(stateTasks);
+    markConfigDirty(true);
   }));
   container.querySelectorAll('[data-action="test-buy"]').forEach(b => b.addEventListener("click", () => testTask(b, "buy")));
   container.querySelectorAll('[data-action="test-sell"]').forEach(b => b.addEventListener("click", () => testTask(b, "sell")));
@@ -773,11 +1433,13 @@ function bind(container) {
     const tid = b.getAttribute("data-task-id");
     updTR(tid, rs => { rs.push({start:"",end:""}); return rs; });
     renderTasks(stateTasks);
+    markConfigDirty(true);
   }));
   container.querySelectorAll('[data-action="delete-time-range"]').forEach(b => b.addEventListener("click", () => {
     const tid = b.getAttribute("data-task-id"), idx = +b.getAttribute("data-index");
     updTR(tid, rs => rs.filter((_,i) => i !== idx));
     renderTasks(stateTasks);
+    markConfigDirty(true);
   }));
 }
 
@@ -836,6 +1498,7 @@ function promptImportPlatformToken(tid, type) {
     }
     const st = stateTasks.find(t => t.id === tid);
     if (st) { st.auth = auth; st.type = type; }
+    markConfigDirty(true);
     showToast(`${type} Token 已导入`);
   } catch(e) { alert("解析失败: "+e.message); }
 }
@@ -880,13 +1543,13 @@ function appendLog(entry) {
   const container = document.getElementById("log-container");
   if (!container) return;
   const row = document.createElement("div");
-  row.className = "flex gap-2 items-start text-[11px] leading-relaxed";
+  row.className = "rl-log-row";
   const timeStr = entry.time ? new Date(entry.time).toLocaleTimeString("zh-CN",{hour12:false}) : new Date().toLocaleTimeString("zh-CN",{hour12:false});
   const level = (entry.level||"INFO").toUpperCase();
   const source = entry.source||"app";
   const msg = entry.message||"";
-  const colorClass = level==="ERROR"?"text-red-600":level==="DEBUG"?"text-blue-600":"text-green-700";
-  row.innerHTML = `<span class="text-gray-400 shrink-0">${timeStr}</span><span class="shrink-0 ${colorClass}">[${level}]</span><span class="shrink-0 text-gray-400">${source}</span><span class="flex-1 whitespace-pre-wrap break-words text-gray-700">${esc(msg)}</span>`;
+  const colorClass = level==="ERROR"?"rl-log-err":level==="DEBUG"?"rl-log-dbg":"rl-log-inf";
+  row.innerHTML = `<span class="rl-log-time">${timeStr}</span><span class="${colorClass}">[${level}]</span><span class="rl-log-src">${esc(source)}</span><span class="rl-log-msg">${esc(msg)}</span>`;
   container.appendChild(row);
   while (container.children.length > 500) container.removeChild(container.firstChild);
   container.scrollTop = container.scrollHeight;
@@ -946,41 +1609,42 @@ function renderOrders(list) {
   const showFailed = document.getElementById("show-failed")?.checked === true;
   const failedCount = list.filter(r => r.status === "failed").length;
   const visible = showFailed ? list : list.filter(r => r.status !== "failed");
+  setText("rl-nav-orders", String(visible.length));
   const note = document.getElementById("orders-fold-note");
   if (note) note.textContent = (!showFailed && failedCount) ? `已折叠 ${failedCount} 条失败请求` : "";
 
   if (!visible.length) {
-    const msg = failedCount ? `已折叠 ${failedCount} 条失败请求` : "暂无订单记录";
-    body.innerHTML = `<tr><td colspan="10" class="px-2 py-3 text-center text-gray-400">${msg}</td></tr>`;
+    const msg = failedCount ? `FOLDED // 已折叠 ${failedCount} 条失败请求` : "NO ARCHIVE RECORDS // 暂无订单记录";
+    body.innerHTML = `<tr><td colspan="10" class="px-2 py-5 text-center rl-mono" style="color:var(--rl-ink-3)">${msg}</td></tr>`;
     return;
   }
   const statusMap = {
-    success: ["bg-emerald-50 text-emerald-700 border-emerald-200", "成功"],
-    failed: ["bg-red-50 text-red-600 border-red-200", "失败"],
-    retrying: ["bg-amber-50 text-amber-700 border-amber-200", "重试中"],
-    pending: ["bg-gray-50 text-gray-500 border-gray-200", "进行中"],
+    success: ["rl-tag-up", "成功"],
+    failed: ["rl-tag-down", "失败"],
+    retrying: ["rl-tag-warn", "重试中"],
+    pending: ["rl-tag-muted", "进行中"],
   };
   const actionBadge = (action) => {
     const a = String(action || "").toLowerCase();
     if (a === "buy") {
-      return `<span class="inline-flex items-center gap-0.5 rounded px-1.5 py-px text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">▲ 买涨</span>`;
+      return `<span class="rl-tag rl-tag-up">▲ 买涨</span>`;
     }
     if (a === "sell") {
-      return `<span class="inline-flex items-center gap-0.5 rounded px-1.5 py-px text-[10px] font-semibold bg-red-50 text-red-600 border border-red-200">▼ 买跌</span>`;
+      return `<span class="rl-tag rl-tag-down">▼ 买跌</span>`;
     }
-    return `<span class="inline-flex items-center rounded px-1.5 py-px text-[10px] bg-gray-50 text-gray-600 border border-gray-200">${esc(action || "--")}</span>`;
+    return `<span class="rl-tag rl-tag-muted">${esc(action || "--")}</span>`;
   };
   const resultBadge = (r) => {
-    if (r.status === "failed") return `<span class="text-gray-300">—</span>`;
+    if (r.status === "failed") return `<span style="color:var(--rl-ink-3)">—</span>`;
     switch (r.result) {
       case "win":
-        return `<span class="inline-flex rounded-full border px-1.5 py-px text-[10px] bg-emerald-50 text-emerald-700 border-emerald-200">赢</span>`;
+        return `<span class="rl-tag rl-tag-up">赢</span>`;
       case "loss":
-        return `<span class="inline-flex rounded-full border px-1.5 py-px text-[10px] bg-red-50 text-red-600 border-red-200">输</span>`;
+        return `<span class="rl-tag rl-tag-down">输</span>`;
       case "pending":
-        return `<span class="inline-flex rounded-full border px-1.5 py-px text-[10px] bg-amber-50 text-amber-700 border-amber-200">待结算</span>`;
+        return `<span class="rl-tag rl-tag-warn">待结算</span>`;
       default:
-        return `<span class="text-gray-300">—</span>`;
+        return `<span style="color:var(--rl-ink-3)">—</span>`;
     }
   };
   body.innerHTML = visible.map(r => {
@@ -1001,17 +1665,17 @@ function renderOrders(list) {
     ].filter(Boolean).join(" · ");
     const title = [extra, detail].filter(Boolean).join("\n");
     const action = actionBadge(r.action);
-    return `<tr class="border-t border-gray-100 hover:bg-gray-50">
-      <td class="px-2 py-1 text-gray-500 whitespace-nowrap">${esc(time)}</td>
-      <td class="px-2 py-1 font-medium whitespace-nowrap">${esc(r.account)}</td>
-      <td class="px-2 py-1 text-gray-600 whitespace-nowrap">${esc(r.strategy)}</td>
-      <td class="px-2 py-1 whitespace-nowrap">${action}</td>
-      <td class="px-2 py-1 whitespace-nowrap">${resultBadge(r)}</td>
-      <td class="px-2 py-1 whitespace-nowrap">${esc(r.symbol)}</td>
-      <td class="px-2 py-1 text-gray-600 whitespace-nowrap">${esc(r.period)}</td>
-      <td class="px-2 py-1 font-mono whitespace-nowrap">${esc(r.amount)}</td>
-      <td class="px-2 py-1 whitespace-nowrap"><span class="inline-flex rounded-full border px-1.5 py-px text-[10px] ${st[0]}">${st[1]}</span></td>
-      <td class="px-2 py-1 text-gray-600 max-w-[24rem] truncate" title="${esc(title)}">${esc(detail)}</td>
+    return `<tr>
+      <td class="rl-mono whitespace-nowrap" style="color:var(--rl-ink-2)">${esc(time)}</td>
+      <td class="font-semibold whitespace-nowrap">${esc(r.account)}</td>
+      <td class="rl-mono whitespace-nowrap" style="color:var(--rl-ink-2)">${esc(r.strategy)}</td>
+      <td class="whitespace-nowrap">${action}</td>
+      <td class="whitespace-nowrap">${resultBadge(r)}</td>
+      <td class="rl-mono font-semibold whitespace-nowrap">${esc(r.symbol)}</td>
+      <td class="rl-mono whitespace-nowrap" style="color:var(--rl-ink-2)">${esc(r.period)}</td>
+      <td class="rl-mono font-semibold whitespace-nowrap">${esc(r.amount)}</td>
+      <td class="whitespace-nowrap"><span class="rl-tag ${st[0]}">${st[1]}</span></td>
+      <td class="max-w-[24rem] truncate" style="color:var(--rl-ink-2)" title="${esc(title)}">${esc(detail)}</td>
     </tr>`;
   }).join("");
 }
@@ -1023,24 +1687,24 @@ async function refreshSettlements() {
 
   const accounts = (snap && snap.accounts) || [];
   if (!accounts.length) {
-    el.textContent = "结算：暂无币安账号数据";
+    el.textContent = "SETTLEMENT // 暂无币安账号结算数据";
     return;
   }
 
   const parts = accounts.map(a => {
     if (a.error) {
-      return `<span class="mr-2 text-red-500" title="${esc(a.error)}">${esc(a.accountName)} ⚠️</span>`;
+      return `<span class="mr-2.5" style="color:var(--rl-down)" title="${esc(a.error)}">${esc(a.accountName)} ⚠️</span>`;
     }
     const net = Number(a.net || 0);
-    const cls = net >= 0 ? "text-emerald-600" : "text-red-500";
+    const netColor = net >= 0 ? "var(--rl-up)" : "var(--rl-down)";
     const sign = net >= 0 ? "+" : "";
-    const pending = a.pending ? `<span class="text-amber-600">/待 ${a.pending}</span>` : "";
-    return `<span class="mr-2 whitespace-nowrap">${esc(a.accountName)} ` +
-      `<span class="text-emerald-600">赢 ${a.wins}</span>` +
-      `<span class="text-red-500">/输 ${a.losses}</span>${pending} ` +
-      `<span class="${cls} font-medium">${sign}${net.toFixed(2)}</span></span>`;
+    const pending = a.pending ? `<span style="color:var(--rl-warn)">/待 ${a.pending}</span>` : "";
+    return `<span class="mr-3 whitespace-nowrap"><strong style="color:var(--rl-ink)">${esc(a.accountName)}</strong> ` +
+      `<span style="color:var(--rl-up)">赢 ${a.wins}</span>` +
+      `<span style="color:var(--rl-down)">/输 ${a.losses}</span>${pending} ` +
+      `<span style="color:${netColor};font-weight:700">${sign}${net.toFixed(2)}</span></span>`;
   });
-  let label = "今日 00:00 起：";
+  let label = "今日 00:00 起 // ";
   if (snap.windowStart) {
     const start = new Date(snap.windowStart);
     const now = new Date();
@@ -1048,10 +1712,10 @@ async function refreshSettlements() {
       start.getMonth() === now.getMonth() && start.getDate() === now.getDate();
     const hm = `${String(start.getHours()).padStart(2, "0")}:${String(start.getMinutes()).padStart(2, "0")}`;
     label = sameDay
-      ? `今日 ${hm} 起：`
-      : `${String(start.getMonth() + 1).padStart(2, "0")}-${String(start.getDate()).padStart(2, "0")} ${hm} 起：`;
+      ? `今日 ${hm} 起 // `
+      : `${String(start.getMonth() + 1).padStart(2, "0")}-${String(start.getDate()).padStart(2, "0")} ${hm} 起 // `;
   }
-  el.innerHTML = `<span class="text-gray-400 mr-1">${label}</span>` + parts.join("");
+  el.innerHTML = `<span class="mr-1" style="color:var(--rl-ink-3)">${label}</span>` + parts.join("");
 }
 
 // ── Toast ──
@@ -1060,11 +1724,11 @@ function showToast(msg, type) {
   const c = document.getElementById("toast-container");
   if (!c) return;
   const el = document.createElement("div");
-  el.className = `pointer-events-auto rounded px-4 py-2 text-xs text-white shadow-lg opacity-0 transition-opacity duration-300 ${type==="error"?"bg-red-600":"bg-green-600"}`;
-  el.textContent = msg;
+  el.className = `rl-toast ${type==="error"?"is-error":""}`;
+  el.textContent = `[${type==="error"?"ERR":"OK"}] ${msg}`;
   c.appendChild(el);
-  requestAnimationFrame(() => el.classList.add("opacity-100"));
-  setTimeout(() => { el.classList.remove("opacity-100"); setTimeout(() => el.remove(), 300); }, type==="error"?3500:2500);
+  requestAnimationFrame(() => el.classList.add("is-visible"));
+  setTimeout(() => { el.classList.remove("is-visible"); setTimeout(() => el.remove(), 250); }, type==="error"?3500:2500);
 }
 
 // ── Helpers ──

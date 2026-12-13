@@ -2,244 +2,478 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>WS 下单桥接</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>RHINE LAB // WS-ORDER BRIDGE</title>
+<script>
+  (function () {
+    try {
+      var t = localStorage.getItem("rhine.theme");
+      if (t === "dark" || t === "light") document.documentElement.setAttribute("data-theme", t);
+      var bootPref = localStorage.getItem("rhine.bootEnabled");
+      var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (bootPref !== "0" && !reduce) document.documentElement.setAttribute("data-boot", "on");
+    } catch (e) {}
+  })();
+</script>
 <script src="https://cdn.tailwindcss.com"></script>
-<style>
-  :root { --g: #8bc34a; --gl: #f1f8e9; --gb: #c5e1a5; --gt: #558b2f; }
-  .switch-label { display:inline-flex;align-items:center;gap:0.5rem;cursor:pointer;user-select:none; }
-  .switch { position:relative;display:inline-flex;align-items:center;flex-shrink:0; }
-  .switch input { position:absolute;opacity:0;width:0;height:0; }
-  .switch-track { display:block;width:2.25rem;height:1.25rem;background:#d1d5db;border-radius:9999px;transition:background 0.2s;position:relative; }
-  .switch-track::after { content:'';position:absolute;top:0.1875rem;left:0.1875rem;width:0.875rem;height:0.875rem;background:#fff;border-radius:9999px;box-shadow:0 1px 3px rgba(0,0,0,.15);transition:transform 0.2s; }
-  .switch input:checked+.switch-track { background:var(--g); }
-  .switch input:checked+.switch-track::after { transform:translateX(1rem); }
-  .log-box { height:16rem;overflow-y:auto;font-family:ui-monospace,monospace;font-size:.6875rem;line-height:1.6;background:#f9fafb;border:1px solid #e5e7eb;border-radius:.375rem;padding:.5rem; }
-  .log-box::-webkit-scrollbar { width:5px; }
-  .log-box::-webkit-scrollbar-thumb { background:rgba(139,195,74,.6);border-radius:9999px; }
-  .log-tab { font-size:.6875rem;padding:.15rem .55rem;border-radius:.25rem;color:#6b7280;background:transparent; }
-  .log-tab:hover { background:#f3f4f6; }
-  .log-tab-active { background:#f3f4f6;color:#111827;font-weight:600; }
-  .time-range-empty { padding:.25rem .5rem;border:1px dashed #d1d5db;border-radius:.25rem;font-size:.75rem;color:#6b7280;background:#f9fafb;line-height:1; }
-  .countdown { font-size:.6875rem;font-weight:500;padding:.125rem .4rem;border-radius:.25rem; }
-  .countdown-normal { background:var(--gl);color:var(--gt); }
-  .countdown-warn { background:#fef3c7;color:#92400e; }
-  .countdown-danger { background:#fee2e2;color:#dc2626; }
-  .expires-row { display:flex;align-items:center;gap:0.375rem;flex-wrap:nowrap; }
-  .expires-display { display:inline-flex;align-items:center;height:1.75rem;padding:0 0.5rem;background:var(--gl);border:1px solid var(--gb);border-radius:0.375rem;font-size:0.75rem;font-family:ui-monospace,monospace;color:var(--gt);white-space:nowrap; }
-  .expires-btns { display:inline-flex;border:1px solid var(--gb);border-radius:0.375rem;overflow:hidden;flex-shrink:0; }
-  .expires-btn { height:1.75rem;padding:0 0.5rem;font-size:0.75rem;font-weight:500;color:var(--gt);background:#fff;border:none;border-right:1px solid var(--gb);cursor:pointer;transition:background 0.15s; }
-  .expires-btn:last-child { border-right:none; }
-  .expires-btn:hover { background:var(--gl); }
-  .expires-clear { height:1.75rem;padding:0 0.5rem;font-size:0.75rem;font-weight:500;color:#dc2626;background:#fff;border:1px solid #fecaca;border-radius:0.375rem;cursor:pointer;transition:background 0.15s; }
-  .expires-clear:hover { background:#fef2f2; }
-</style>
+<link rel="stylesheet" href="/styles.css" />
 </head>
-<body class="bg-gray-50 text-gray-900 antialiased">
+<body class="rl-body">
+
+<!-- 可关闭的莱茵生命终端开机过场 // RHINE LAB ACCESS SEQUENCE -->
+<div id="rl-boot-overlay" class="rl-boot-overlay" role="dialog" aria-modal="true" aria-label="Rhine Lab 终端启动动画">
+  <div class="rl-vhs-bar" aria-hidden="true"><span></span><span></span><span></span></div>
+  <div class="rl-boot-stage">
+    <div class="rl-boot-frame">
+      <div class="rl-boot-head">
+        <span class="rl-sec-code">ACCESS // 01</span>
+        <span class="rl-sec-meta">RHINE LAB · ANALYSIS OS</span>
+      </div>
+
+      <div class="rl-boot-emblem-row">
+        <svg class="rl-boot-svg" viewBox="0 0 64 32" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <path class="rl-boot-path rl-boot-path-loop" d="M16 6C10.477 6 6 10.477 6 16C6 21.523 10.477 26 16 26C21.5 26 25.6 22.1 32 16C38.4 9.9 42.5 6 48 6C53.523 6 58 10.477 58 16C58 21.523 53.523 26 48 26C42.5 26 38.4 22.1 32 16C25.6 9.9 21.5 6 16 6Z" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"/>
+          <path class="rl-boot-path rl-boot-path-sign" d="M16 12.2V19.8M12.2 16H19.8" stroke="currentColor" stroke-width="2.1" stroke-linecap="square"/>
+          <path class="rl-boot-path rl-boot-path-sign" d="M44.2 16H51.8" stroke="currentColor" stroke-width="2.1" stroke-linecap="square"/>
+        </svg>
+        <div>
+          <div class="rl-boot-title">RHINE LAB // WS-ORDER BRIDGE</div>
+          <div class="rl-boot-subtitle">SYNTHESIZE EXECUTION TERMINAL · INITIALIZING</div>
+        </div>
+      </div>
+
+      <div class="rl-boot-logs rl-mono">
+        <div class="rl-boot-line" style="--d:0.08s">&gt; KERNEL :: RHINE LAB ARCHIVE PROTOCOL MOUNTED</div>
+        <div class="rl-boot-line" style="--d:0.26s">&gt; STREAM :: BALANCES · ORDERS · SETTLEMENTS READY</div>
+        <div class="rl-boot-line" style="--d:0.48s">&gt; CLEARANCE :: <span style="color:var(--rl-up)">VERIFIED // ACCESS GRANTED</span></div>
+      </div>
+
+      <div class="rl-boot-progress-wrap">
+        <div class="rl-boot-progress-track">
+          <div id="rl-boot-bar" class="rl-boot-progress-bar"></div>
+        </div>
+        <div class="flex items-center justify-between mt-1.5 rl-mono text-[10px]">
+          <span id="rl-boot-status" style="color:var(--rl-ink-3)">DECRYPTING INTERFACE...</span>
+          <span id="rl-boot-pct" style="color:var(--rl-accent);font-weight:700">00%</span>
+        </div>
+      </div>
+
+      <div class="rl-boot-actions">
+        <button id="rl-boot-enter" type="button" class="rl-btn rl-btn-primary rl-btn-sm">ENTER SYSTEM // 跳过</button>
+        <button id="rl-boot-disable" type="button" class="rl-btn rl-btn-sm">关闭开机动画</button>
+      </div>
+    </div>
+  </div>
+</div>
 
 <div class="min-h-screen flex flex-col">
 
-<header class="border-b bg-white sticky top-0 z-10">
-  <div class="max-w-5xl mx-auto px-4 h-12 flex items-center justify-between">
-    <div class="flex items-center gap-2">
-      <h1 class="text-sm font-bold">🔌 WS 下单桥接</h1>
+  <!-- Top VHS Tri-Color Strip -->
+  <div class="rl-vhs-bar" aria-hidden="true"><span></span><span></span><span></span></div>
+
+  <!-- Sticky Telemetry Header -->
+  <header class="rl-header">
+    <div class="rl-header-inner">
+      <div class="rl-brand">
+        <svg class="rl-logo-svg" viewBox="0 0 64 32" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <path d="M16 6C10.477 6 6 10.477 6 16C6 21.523 10.477 26 16 26C21.5 26 25.6 22.1 32 16C38.4 9.9 42.5 6 48 6C53.523 6 58 10.477 58 16C58 21.523 53.523 26 48 26C42.5 26 38.4 22.1 32 16C25.6 9.9 21.5 6 16 6Z" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round"/>
+          <path d="M16 12.2V19.8M12.2 16H19.8" stroke="currentColor" stroke-width="2.2" stroke-linecap="square"/>
+          <path d="M44.2 16H51.8" stroke="currentColor" stroke-width="2.2" stroke-linecap="square"/>
+        </svg>
+        <div class="rl-brand-titles">
+          <div class="rl-brand-main">
+            <span>RHINE LAB</span>
+            <span class="rl-vhs-chip" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span style="color:var(--rl-ink-2);font-weight:600">WS 下单桥接</span>
+          </div>
+          <div class="rl-brand-sub">SYNTHESIZE EXECUTION // ANALYSIS OS</div>
+        </div>
+      </div>
+
+      <!-- ALL / LIVE / CONFIG 驾驶舱视图切换 -->
+      <div class="rl-view-switch" role="tablist" aria-label="视图模式">
+        <button type="button" class="rl-view-btn is-active" data-view-btn="all" role="tab" aria-selected="true">ALL 全览</button>
+        <button type="button" class="rl-view-btn" data-view-btn="live" role="tab" aria-selected="false">LIVE 实盘</button>
+        <button type="button" class="rl-view-btn" data-view-btn="config" role="tab" aria-selected="false">CONFIG 配置</button>
+      </div>
+
+      <div class="rl-header-right">
+        <span id="rl-clock" class="rl-clock hidden md:inline-block" title="本地终端时间">--:--:--</span>
+        <span id="ws-server-status" class="rl-status-pill">
+          <span class="rl-diode"></span>
+          <span>接入 <strong class="ml-0.5">0</strong></span>
+        </span>
+        <button id="rl-boot-toggle" type="button" class="rl-icon-btn hidden sm:inline-flex" title="开启 / 关闭莱茵生命开机动画（开启时立即重播一次）">
+          <span id="rl-boot-label">BOOT:ON</span>
+        </button>
+        <button id="rl-theme-toggle" type="button" class="rl-icon-btn" title="切换档案室光照（浅色 / 暗色）">
+          <span id="rl-theme-label">LIGHT</span>
+        </button>
+      </div>
     </div>
-    <div class="flex items-center gap-2">
-      <span id="ws-server-status" class="inline-flex items-center text-[11px] px-2 py-0.5 rounded-full bg-gray-100 text-gray-500 border">
-        接入 <strong class="ml-0.5">0</strong>
-      </span>
+    <div id="rl-dirty-bar" class="rl-dirty-bar hidden" role="status" aria-live="polite">
+      <div class="rl-dirty-bar-inner">
+        <div class="rl-dirty-bar-left">
+          <span class="rl-dirty-flag">● UNSAVED</span>
+          <span class="rl-dirty-text">配置有未保存修改</span>
+        </div>
+        <button id="rl-dirty-save" type="button" class="rl-btn rl-btn-sm rl-btn-primary">保存配置</button>
+      </div>
     </div>
+  </header>
+
+  <div id="toast-container" class="fixed top-16 right-4 z-50 space-y-2 pointer-events-none"></div>
+
+  <!-- Two-Column Cockpit Workspace -->
+  <div class="rl-workspace">
+
+    <!-- Left Vertical Archive Index Rail -->
+    <aside class="rl-rail" aria-label="模块索引导轨">
+      <div class="rl-rail-counter-block">
+        <div class="rl-rail-kicker">ARCHIVE INDEX // ACTIVE</div>
+        <div class="rl-rail-counter">
+          <span id="rl-rail-counter" class="rl-rail-counter-cur">01</span>
+          <span class="rl-rail-counter-sep">/</span>
+          <span class="rl-rail-counter-tot">06</span>
+        </div>
+      </div>
+
+      <nav class="rl-rail-nav">
+        <div class="rl-rail-group-label">LIVE TELEMETRY</div>
+        <button type="button" class="rl-rail-item is-active" data-nav-target="sec-assets" data-nav-group="live" data-nav-index="01" data-nav-label="ASSET TELEMETRY · 资产总览">
+          <span class="rl-rail-item-left">
+            <span class="rl-rail-num">01</span>
+            <span class="rl-rail-text">
+              <span class="rl-rail-cn">资产总览</span>
+              <span class="rl-rail-en">ASSET TELEMETRY</span>
+            </span>
+          </span>
+        </button>
+        <button type="button" class="rl-rail-item" data-nav-target="sec-orders" data-nav-group="live" data-nav-index="02" data-nav-label="ORDER ARCHIVE · 订单日志">
+          <span class="rl-rail-item-left">
+            <span class="rl-rail-num">02</span>
+            <span class="rl-rail-text">
+              <span class="rl-rail-cn">订单与日志</span>
+              <span class="rl-rail-en">ORDER ARCHIVE</span>
+            </span>
+          </span>
+          <span id="rl-nav-orders" class="rl-rail-count">0</span>
+        </button>
+
+        <div class="rl-rail-group-label">SYSTEM CONFIG</div>
+        <button type="button" class="rl-rail-item" data-nav-target="sec-ws" data-nav-group="config" data-nav-index="03" data-nav-label="DISPATCH & WS · 分发接入">
+          <span class="rl-rail-item-left">
+            <span class="rl-rail-num">03</span>
+            <span class="rl-rail-text">
+              <span class="rl-rail-cn">分发与服务端</span>
+              <span class="rl-rail-en">DISPATCH / WS</span>
+            </span>
+          </span>
+        </button>
+        <button type="button" class="rl-rail-item" data-nav-target="sec-upstreams" data-nav-group="config" data-nav-index="04" data-nav-label="UPSTREAM NODES · 上游节点">
+          <span class="rl-rail-item-left">
+            <span class="rl-rail-num">04</span>
+            <span class="rl-rail-text">
+              <span class="rl-rail-cn">上游客户端</span>
+              <span class="rl-rail-en">UPSTREAM NODES</span>
+            </span>
+          </span>
+          <span id="rl-nav-upstreams" class="rl-rail-count">0</span>
+        </button>
+        <button type="button" class="rl-rail-item" data-nav-target="sec-strategies" data-nav-group="config" data-nav-index="05" data-nav-label="STRATEGY MATRIX · 策略分组">
+          <span class="rl-rail-item-left">
+            <span class="rl-rail-num">05</span>
+            <span class="rl-rail-text">
+              <span class="rl-rail-cn">策略与分组</span>
+              <span class="rl-rail-en">STRATEGY MATRIX</span>
+            </span>
+          </span>
+          <span id="rl-nav-strategies" class="rl-rail-count">0</span>
+        </button>
+        <button type="button" class="rl-rail-item" data-nav-target="sec-accounts" data-nav-group="config" data-nav-index="06" data-nav-label="ACCOUNT REGISTRY · 账号库">
+          <span class="rl-rail-item-left">
+            <span class="rl-rail-num">06</span>
+            <span class="rl-rail-text">
+              <span class="rl-rail-cn">账号档案库</span>
+              <span class="rl-rail-en">ACCOUNT REGISTRY</span>
+            </span>
+          </span>
+          <span id="rl-nav-accounts" class="rl-rail-count">0</span>
+        </button>
+      </nav>
+    </aside>
+
+    <!-- Right Main Architectural Canvas -->
+    <main class="rl-canvas">
+
+      <!-- 01 // 资产总览 -->
+      <section id="sec-assets" class="rl-sheet" data-view-group="live" data-sec-index="01" data-sec-label="ASSET TELEMETRY · 资产总览">
+        <div class="rl-sheet-head">
+          <div class="rl-sheet-lead">
+            <span class="rl-sheet-num">01</span>
+            <span class="rl-sheet-vbar" aria-hidden="true"></span>
+            <div class="rl-sheet-titles">
+              <h2 class="rl-sheet-title">资产总览 <span class="rl-diode is-online"></span></h2>
+              <span class="rl-sheet-sub">FILE X-001 // ASSET TELEMETRY</span>
+            </div>
+          </div>
+          <span class="rl-leader" aria-hidden="true"></span>
+          <span class="rl-sec-meta">SNAPSHOT // 24:00 BASELINE</span>
+        </div>
+
+        <div class="rl-asset-grid">
+          <div class="rl-asset-primary">
+            <div class="rl-archive-bars" aria-hidden="true">
+              <span></span><span></span><span></span><span></span><span></span>
+            </div>
+            <div>
+              <div class="flex items-center gap-2">
+                <span class="rl-label mb-0">TOTAL EQUITY // 账号总资产</span>
+                <span id="summary-total-delta" class="rl-delta-badge hidden"></span>
+              </div>
+              <div id="summary-total" class="rl-hero-value">--</div>
+            </div>
+            <div id="summary-account-count" class="flex flex-wrap items-center gap-1.5 mt-4 pt-3 text-[10px]" style="border-top:1px solid var(--rl-border-soft);color:var(--rl-ink-3)">--</div>
+          </div>
+
+          <div class="rl-pnl-pane">
+            <div class="rl-daily-head">
+              <span id="summary-pnl-title" class="rl-label mb-0">MONTHLY PNL // 月度收益日历</span>
+              <div id="rl-pnl-switch" class="rl-pnl-switch" data-active="calendar" role="tablist" aria-label="收益展示模式">
+                <button type="button" class="rl-pnl-tab" data-pnl-mode="recent" role="tab" aria-selected="false">近 5 日</button>
+                <button type="button" class="rl-pnl-tab is-active" data-pnl-mode="calendar" role="tab" aria-selected="true">月历</button>
+              </div>
+            </div>
+
+            <div id="summary-pnl-stage" class="rl-pnl-stage">
+              <div id="summary-daily-list" class="rl-pnl-view hidden">--</div>
+
+              <div id="summary-daily-calendar" class="rl-pnl-view rl-cal-wrap">
+                <div class="rl-cal-bar">
+                  <div class="rl-cal-nav">
+                    <button id="pnl-cal-prev" type="button" class="rl-cal-nav-btn" aria-label="上个月" title="上个月">‹</button>
+                    <span id="pnl-cal-month" class="rl-cal-month">--</span>
+                    <button id="pnl-cal-next" type="button" class="rl-cal-nav-btn" aria-label="下个月" title="下个月">›</button>
+                    <button id="pnl-cal-today" type="button" class="rl-cal-today-btn" title="回到本月">本月</button>
+                  </div>
+                  <div id="pnl-cal-summary" class="rl-cal-summary">
+                    <span class="rl-cal-sum-label">当月总收益</span>
+                    <span class="rl-cal-sum-val is-muted">--</span>
+                  </div>
+                </div>
+
+                <div class="rl-cal-weekdays" aria-hidden="true">
+                  <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span>
+                </div>
+                <div id="pnl-cal-grid" class="rl-cal-grid"></div>
+                <div id="pnl-cal-detail" class="rl-cal-detail hidden"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 02 // 订单记录与实时日志 -->
+      <section id="sec-orders" class="rl-sheet" data-view-group="live" data-sec-index="02" data-sec-label="ORDER ARCHIVE · 订单日志">
+        <div class="rl-sheet-head">
+          <div class="rl-sheet-lead">
+            <span class="rl-sheet-num">02</span>
+            <span class="rl-sheet-vbar" aria-hidden="true"></span>
+            <div class="rl-sheet-titles">
+              <h2 class="rl-sheet-title">订单与日志</h2>
+              <span class="rl-sheet-sub">FILE X-002 // EXECUTION ARCHIVE</span>
+            </div>
+          </div>
+          <span class="rl-leader" aria-hidden="true"></span>
+          <div class="rl-sheet-actions">
+            <div class="flex items-center gap-1 p-0.5 rounded-[2px]" style="background:var(--rl-surface-2);border:1px solid var(--rl-border-soft)">
+              <button id="tab-orders" class="log-tab log-tab-active" data-log-tab="orders">订单记录</button>
+              <button id="tab-logs" class="log-tab" data-log-tab="logs">原始日志</button>
+            </div>
+            <label class="inline-flex items-center gap-1.5 text-[11px] cursor-pointer select-none rl-mono" style="color:var(--rl-ink-2)">
+              <input id="show-failed" type="checkbox" />
+              <span>显示失败</span>
+            </label>
+            <span id="orders-fold-note" class="rl-sec-meta" style="color:var(--rl-warn)"></span>
+            <span class="rl-sec-meta hidden sm:inline">LIMIT 200</span>
+          </div>
+        </div>
+
+        <div id="orders-panel">
+          <div id="settle-summary" class="rl-settle-bar"></div>
+          <div class="rl-table-wrap">
+            <table class="rl-table">
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>账号</th>
+                  <th>策略</th>
+                  <th>方向</th>
+                  <th>结果</th>
+                  <th>品种</th>
+                  <th>周期</th>
+                  <th>金额</th>
+                  <th>状态</th>
+                  <th>说明</th>
+                </tr>
+              </thead>
+              <tbody id="orders-body">
+                <tr><td colspan="10" class="px-2 py-5 text-center rl-mono" style="color:var(--rl-ink-3)">NO ARCHIVE RECORDS // 暂无订单记录</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="logs-panel" class="hidden">
+          <div id="log-container" class="log-box"></div>
+        </div>
+      </section>
+
+      <!-- 03 // 分发策略与 WS 服务端 -->
+      <section id="sec-ws" class="rl-sheet" data-view-group="config" data-sec-index="03" data-sec-label="DISPATCH & WS · 分发接入">
+        <div class="rl-sheet-head">
+          <button type="button" class="rl-sheet-lead" aria-expanded="true" onclick="toggleSection(this, '.ws-body')">
+            <span class="rl-sheet-num">03</span>
+            <span class="rl-sheet-vbar" aria-hidden="true"></span>
+            <div class="rl-sheet-titles">
+              <h2 class="rl-sheet-title">分发与 WS 服务端 <span class="rl-caret">▾</span></h2>
+              <span class="rl-sheet-sub">FILE X-003 // DISPATCH &amp; SIGNAL INGRESS</span>
+            </div>
+          </button>
+          <span class="rl-leader" aria-hidden="true"></span>
+          <div class="rl-sheet-actions">
+            <button id="btn-import-json" class="rl-btn rl-btn-sm">导入 JSON</button>
+            <button id="btn-add-task" class="rl-btn rl-btn-sm">+ 账号</button>
+            <button id="btn-save-config" class="rl-btn rl-btn-sm rl-btn-primary">保存配置</button>
+          </div>
+        </div>
+
+        <div class="rl-subband">
+          <div class="flex items-center gap-2.5 flex-wrap">
+            <span class="rl-sec-code">DISPATCH</span>
+            <span class="text-xs font-semibold" style="color:var(--rl-ink-2)">全局分发模式</span>
+            <select id="dispatchMode" class="rl-select rl-mono">
+              <option value="round-robin">顺序轮询 (ROUND-ROBIN)</option>
+              <option value="random">随机选一 (RANDOM)</option>
+              <option value="weighted">余额加权随机 (WEIGHTED)</option>
+              <option value="all">全部执行 (BROADCAST)</option>
+            </select>
+          </div>
+          <span class="rl-sec-meta">NO SLOT LIMIT // UNBOUNDED QUEUE</span>
+        </div>
+
+        <div class="ws-body space-y-2.5">
+          <div class="grid gap-3 sm:grid-cols-3">
+            <div>
+              <label class="rl-label">WS 路径 // PATH</label>
+              <input id="wsServerPath" class="rl-input rl-mono w-full" placeholder="/ws" />
+            </div>
+            <div>
+              <label class="rl-label">访问密钥 // ACCESS KEY</label>
+              <input id="wsServerKey" class="rl-input rl-mono w-full" placeholder="可选" />
+            </div>
+            <div class="flex items-end gap-4 pb-1">
+              <label class="switch-label">
+                <span>启用服务</span>
+                <span class="switch"><input id="wsServerEnabled" type="checkbox" /><span class="switch-track"></span></span>
+              </label>
+              <label class="switch-label">
+                <span>SKIP</span>
+                <span class="switch"><input id="wsServerApplySkip" type="checkbox" /><span class="switch-track"></span></span>
+              </label>
+            </div>
+          </div>
+          <div class="rl-ws-endpoint-row">
+            <code id="wsServerEndpoint" class="rl-code-bar"></code>
+            <button type="button" class="rl-btn rl-btn-sm" onclick="copyWSEndpoint()">复制端点</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 04 // 上游客户端 -->
+      <section id="sec-upstreams" class="rl-sheet" data-view-group="config" data-sec-index="04" data-sec-label="UPSTREAM NODES · 上游节点">
+        <div class="rl-sheet-head">
+          <button type="button" class="rl-sheet-lead" aria-expanded="true" onclick="toggleSection(this, '.upstream-body')">
+            <span class="rl-sheet-num">04</span>
+            <span class="rl-sheet-vbar" aria-hidden="true"></span>
+            <div class="rl-sheet-titles">
+              <h2 class="rl-sheet-title">上游客户端 <span class="rl-caret">▾</span></h2>
+              <span class="rl-sheet-sub">FILE X-004 // UPSTREAM RELAY NODES</span>
+            </div>
+          </button>
+          <span class="rl-leader" aria-hidden="true"></span>
+          <div class="rl-sheet-actions">
+            <button id="btn-add-upstream" class="rl-btn rl-btn-sm">+ 上游</button>
+          </div>
+        </div>
+        <div id="upstreams-container" class="upstream-body space-y-2"></div>
+      </section>
+
+      <!-- 05 // 策略与分组 -->
+      <section id="sec-strategies" class="rl-sheet" data-view-group="config" data-sec-index="05" data-sec-label="STRATEGY MATRIX · 策略分组">
+        <div class="rl-sheet-head">
+          <button type="button" class="rl-sheet-lead" aria-expanded="true" onclick="toggleSection(this, '.strategy-body')">
+            <span class="rl-sheet-num">05</span>
+            <span class="rl-sheet-vbar" aria-hidden="true"></span>
+            <div class="rl-sheet-titles">
+              <h2 class="rl-sheet-title">策略与分组 <span class="rl-caret">▾</span></h2>
+              <span class="rl-sheet-sub">FILE X-005 // ROUTING MATRIX</span>
+            </div>
+          </button>
+          <span class="rl-leader" aria-hidden="true"></span>
+          <div class="rl-sheet-actions">
+            <button id="btn-add-strategy" class="rl-btn rl-btn-sm">+ 策略</button>
+          </div>
+        </div>
+        <div id="strategies-container" class="strategy-body space-y-3"></div>
+      </section>
+
+      <!-- 06 // 账号档案库 -->
+      <section id="sec-accounts" class="rl-sheet" data-view-group="config" data-sec-index="06" data-sec-label="ACCOUNT REGISTRY · 账号库">
+        <div class="rl-sheet-head">
+          <div class="rl-sheet-lead">
+            <span class="rl-sheet-num">06</span>
+            <span class="rl-sheet-vbar" aria-hidden="true"></span>
+            <div class="rl-sheet-titles">
+              <h2 class="rl-sheet-title">账号档案库</h2>
+              <span class="rl-sheet-sub">FILE X-006 // EXECUTION DOSSIERS</span>
+            </div>
+          </div>
+          <span class="rl-leader" aria-hidden="true"></span>
+          <div class="rl-sheet-actions">
+            <button id="btn-add-account" class="rl-btn rl-btn-sm">+ 账号</button>
+          </div>
+        </div>
+        <div id="tasks-container" class="space-y-3"></div>
+      </section>
+
+    </main>
   </div>
-</header>
 
-<div id="toast-container" class="fixed top-4 right-4 z-50 space-y-2 pointer-events-none"></div>
-
-<main class="flex-1 max-w-5xl mx-auto w-full px-4 py-4 space-y-4">
-
-  <!-- 资产总览 -->
-  <div class="grid gap-3 sm:grid-cols-3">
-    <div class="rounded-xl border border-gray-100 bg-white p-4 shadow-sm">
-      <div class="flex items-center gap-1.5 text-[11px] font-medium text-gray-500">
-        <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block"></span>
-        账号总资产
-      </div>
-      <div id="summary-total" class="text-2xl font-bold text-gray-900 mt-2 tracking-tight">--</div>
-      <div id="summary-account-count" class="flex flex-wrap items-center gap-1.5 mt-2 text-[10px] text-gray-400">--</div>
-    </div>
-    <div class="sm:col-span-2 rounded-xl border border-gray-100 bg-white p-4 shadow-sm">
-      <div class="flex items-center justify-between mb-2">
-        <span class="text-xs font-semibold text-gray-700">最近 5 日收益</span>
-        <span class="text-[10px] text-gray-400">基准为前一日 24 点余额</span>
-      </div>
-      <div id="summary-daily-list" class="space-y-1.5">--</div>
-    </div>
-  </div>
-
-  <!-- Orders / Logs -->
-  <div class="bg-white border rounded-lg p-3">
-    <div class="flex items-center justify-between gap-2 mb-1 flex-wrap">
-      <div class="flex items-center gap-1">
-        <button id="tab-orders" class="log-tab log-tab-active" data-log-tab="orders">订单记录</button>
-        <button id="tab-logs" class="log-tab" data-log-tab="logs">原始日志</button>
-      </div>
-      <div class="flex items-center gap-2">
-        <label class="inline-flex items-center gap-1 text-[10px] text-gray-500 cursor-pointer select-none">
-          <input id="show-failed" type="checkbox" class="accent-emerald-600">
-          显示失败请求
-        </label>
-        <span id="orders-fold-note" class="text-[10px] text-gray-400"></span>
-        <span class="text-[10px] text-gray-400">最近 200 单</span>
-      </div>
-    </div>
-    <div id="orders-panel">
-      <div id="settle-summary" class="text-[10px] text-gray-500 mb-1 leading-relaxed"></div>
-      <div class="overflow-auto rounded border" style="max-height:20rem">
-        <table class="w-full text-[11px] border-collapse">
-          <thead class="bg-gray-50 sticky top-0 z-10">
-            <tr class="text-gray-500 text-left">
-              <th class="px-2 py-1 font-medium whitespace-nowrap">时间</th>
-              <th class="px-2 py-1 font-medium whitespace-nowrap">账号</th>
-              <th class="px-2 py-1 font-medium whitespace-nowrap">策略</th>
-              <th class="px-2 py-1 font-medium whitespace-nowrap">方向</th>
-              <th class="px-2 py-1 font-medium whitespace-nowrap">结果</th>
-              <th class="px-2 py-1 font-medium whitespace-nowrap">品种</th>
-              <th class="px-2 py-1 font-medium whitespace-nowrap">周期</th>
-              <th class="px-2 py-1 font-medium whitespace-nowrap">金额</th>
-              <th class="px-2 py-1 font-medium whitespace-nowrap">状态</th>
-              <th class="px-2 py-1 font-medium">说明</th>
-            </tr>
-          </thead>
-          <tbody id="orders-body">
-            <tr><td colspan="10" class="px-2 py-3 text-center text-gray-400">暂无订单记录</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-    <div id="logs-panel" class="hidden">
-      <div id="log-container" class="log-box"></div>
-    </div>
-  </div>
-
-  <!-- Toolbar -->
-  <div class="flex items-center justify-between gap-2 flex-wrap">
-    <div class="flex items-center gap-2">
-      <span class="text-xs text-gray-500 font-medium">分发</span>
-      <select id="dispatchMode" class="border rounded px-2 py-1 text-xs bg-white">
-        <option value="round-robin">顺序轮询</option>
-        <option value="random">随机选一</option>
-        <option value="weighted">余额加权随机</option>
-        <option value="all">全部执行</option>
-      </select>
-      <span class="text-[10px] text-gray-400 hidden sm:inline">无槽位限制</span>
-    </div>
-    <div class="flex items-center gap-1.5">
-      <button id="btn-import-json" class="border rounded px-2 py-1 text-[11px] bg-white hover:bg-gray-50">导入</button>
-      <button id="btn-add-task" class="border rounded px-2 py-1 text-[11px] bg-white hover:bg-gray-50">+ 账号</button>
-      <button id="btn-save-config" class="rounded px-2 py-1 text-[11px] text-white font-medium" style="background:var(--g)">保存</button>
-    </div>
-  </div>
-
-  <!-- WS Server -->
-  <div class="bg-white border rounded-lg p-3">
-    <h2 class="text-xs font-semibold mb-2 cursor-pointer select-none" onclick="this.parentElement.querySelector('.ws-body').classList.toggle('hidden')">▾ WS 服务端</h2>
-    <div class="ws-body grid gap-2 sm:grid-cols-3">
-      <div><label class="block text-[11px] text-gray-500 mb-0.5">路径</label><input id="wsServerPath" class="border rounded w-full px-2 py-1 text-xs" placeholder="/ws" /></div>
-      <div><label class="block text-[11px] text-gray-500 mb-0.5">密钥</label><input id="wsServerKey" class="border rounded w-full px-2 py-1 text-xs" placeholder="可选" /></div>
-      <div class="flex items-end gap-3">
-        <label class="switch-label"><span class="text-[11px] text-gray-500">启用</span><span class="switch"><input id="wsServerEnabled" type="checkbox" /><span class="switch-track"></span></span></label>
-        <label class="switch-label"><span class="text-[11px] text-gray-500">skip</span><span class="switch"><input id="wsServerApplySkip" type="checkbox" /><span class="switch-track"></span></span></label>
-      </div>
-    </div>
-    <div class="mt-2 flex items-center gap-2">
-      <code id="wsServerEndpoint" class="flex-1 bg-gray-100 px-2 py-1 rounded text-[11px] text-gray-500 break-all"></code>
-      <button class="border rounded px-2 py-1 text-[10px] bg-white" onclick="copyWSEndpoint()">复制</button>
-    </div>
-  </div>
-
-  <!-- Upstream Client -->
-  <div class="bg-white border rounded-lg p-3">
-    <div class="flex items-center justify-between mb-2">
-      <h2 class="text-xs font-semibold cursor-pointer select-none" onclick="this.parentElement.parentElement.querySelector('.upstream-body').classList.toggle('hidden')">▾ 上游客户端</h2>
-      <button id="btn-add-upstream" class="border rounded px-2 py-1 text-[11px] bg-white hover:bg-gray-50">+ 上游</button>
-    </div>
-    <div id="upstreams-container" class="upstream-body space-y-2"></div>
-  </div>
-
-  <!-- Strategies -->
-  <div class="bg-white border rounded-lg p-3">
-    <div class="flex items-center justify-between mb-2">
-      <h2 class="text-xs font-semibold cursor-pointer select-none" onclick="this.parentElement.parentElement.querySelector('.strategy-body').classList.toggle('hidden')">▾ 策略与分组</h2>
-      <button id="btn-add-strategy" class="border rounded px-2 py-1 text-[11px] bg-white hover:bg-gray-50">+ 策略</button>
-    </div>
-    <div id="strategies-container" class="strategy-body space-y-3"></div>
-  </div>
-
-  <!-- Accounts -->
-  <div class="bg-white border rounded-lg p-3">
-    <div class="flex items-center justify-between mb-2">
-      <h2 class="text-xs font-semibold">账号库</h2>
-      <button id="btn-add-account" class="border rounded px-2 py-1 text-[11px] bg-white hover:bg-gray-50">+ 账号</button>
-    </div>
-    <div id="tasks-container" class="space-y-3"></div>
-  </div>
-
-  <!-- TurboFlow 实时赔率 -->
-  <div class="rounded-xl border border-gray-100 bg-white p-4 shadow-sm">
-    <div class="flex items-center justify-between gap-2 flex-wrap">
-      <div class="flex items-center gap-2">
-        <span class="w-1.5 h-1.5 rounded-full bg-purple-500 inline-block"></span>
-        <span class="text-xs font-semibold text-gray-700">TurboFlow 实时赔率</span>
-        <span class="text-[10px] text-gray-400">实时 evt_cfg 消息流</span>
-      </div>
-      <span id="tf-stream-status" class="inline-flex items-center text-[10px] px-2 py-0.5 rounded-full bg-gray-100 text-gray-500 border">未连接</span>
-    </div>
-    <div class="flex items-center gap-2 mt-3 flex-wrap">
-      <select id="tfSymbol" class="border rounded px-2 py-1 text-xs bg-white">
-        <option value="BTCUSDT">BTCUSDT</option>
-        <option value="ETHUSDT">ETHUSDT</option>
-      </select>
-      <select id="tfPeriod" class="border rounded px-2 py-1 text-xs bg-white">
-        <option value="30">30s</option>
-        <option value="60">1m</option>
-        <option value="180">3m</option>
-        <option value="300">5m</option>
-        <option value="900" selected>15m</option>
-        <option value="1800">30m</option>
-        <option value="3600">1h</option>
-      </select>
-      <span id="tf-updated" class="text-[10px] text-gray-400">--</span>
-    </div>
-    <div id="tf-odds" class="grid gap-2 sm:grid-cols-4 mt-3 text-xs">
-      <div class="rounded-lg bg-emerald-50 border border-emerald-100 p-3">
-        <div class="text-[10px] text-emerald-600">买涨赔率</div>
-        <div id="tf-up-rate" class="text-lg font-bold text-emerald-700 mt-1">--</div>
-      </div>
-      <div class="rounded-lg bg-red-50 border border-red-100 p-3">
-        <div class="text-[10px] text-red-500">买跌赔率</div>
-        <div id="tf-down-rate" class="text-lg font-bold text-red-600 mt-1">--</div>
-      </div>
-      <div class="rounded-lg bg-gray-50 border border-gray-100 p-3">
-        <div class="text-[10px] text-gray-500">最小 / 最大金额</div>
-        <div id="tf-amount-limit" class="text-sm font-semibold text-gray-700 mt-1">-- / --</div>
-      </div>
-      <div class="rounded-lg bg-gray-50 border border-gray-100 p-3">
-        <div class="text-[10px] text-gray-500">状态</div>
-        <div id="tf-status" class="text-sm font-semibold text-gray-700 mt-1">--</div>
-      </div>
-    </div>
-  </div>
-
-</main>
 </div>
 
-<!-- 登录遮罩 -->
-<div id="login-overlay" class="hidden fixed inset-0 z-50 flex items-center justify-center" style="background:rgba(17,24,39,.6)">
-  <div class="bg-white rounded-lg shadow-xl p-6 w-80">
-    <h2 class="text-sm font-bold mb-1">🔌 WS 下单桥接</h2>
-    <p class="text-[11px] text-gray-400 mb-3">请输入访问密码</p>
-    <input id="login-password" type="password" class="border rounded w-full px-2 py-1.5 text-sm mb-3" placeholder="密码" />
-    <div id="login-error" class="text-xs text-red-600 mb-2 hidden">密码错误</div>
-    <button id="login-submit" class="w-full rounded px-2 py-1.5 text-sm text-white font-medium" style="background:var(--g)">进入</button>
+<!-- 登录遮罩 // IDENTITY ACCESS TERMINAL -->
+<div id="login-overlay" class="hidden fixed inset-0 z-50 flex items-center justify-center rl-login-backdrop">
+  <div class="rl-login-card">
+    <div class="rl-vhs-bar" aria-hidden="true"><span></span><span></span><span></span></div>
+    <div class="rl-login-body">
+      <div class="flex items-center gap-2.5 mb-4">
+        <svg class="rl-logo-svg" viewBox="0 0 64 32" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <path d="M16 6C10.477 6 6 10.477 6 16C6 21.523 10.477 26 16 26C21.5 26 25.6 22.1 32 16C38.4 9.9 42.5 6 48 6C53.523 6 58 10.477 58 16C58 21.523 53.523 26 48 26C42.5 26 38.4 22.1 32 16C25.6 9.9 21.5 6 16 6Z" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round"/>
+          <path d="M16 12.2V19.8M12.2 16H19.8" stroke="currentColor" stroke-width="2.2" stroke-linecap="square"/>
+          <path d="M44.2 16H51.8" stroke="currentColor" stroke-width="2.2" stroke-linecap="square"/>
+        </svg>
+        <div>
+          <div class="text-xs font-bold tracking-widest uppercase">RHINE LAB // ACCESS</div>
+          <div class="rl-sec-meta">IDENTITY VERIFICATION</div>
+        </div>
+      </div>
+
+      <label class="rl-label" for="login-password">ACCESS PASSCODE // 访问密码</label>
+      <input id="login-password" type="password" class="rl-input rl-mono w-full mb-3 py-2" placeholder="输入访问密码" />
+      <div id="login-error" class="text-xs mb-2.5 hidden rl-mono" style="color:var(--rl-down)">[ERR] ACCESS DENIED · 密码错误</div>
+      <button id="login-submit" class="rl-btn rl-btn-primary w-full py-2">ENTER SYSTEM // 进入终端</button>
+    </div>
   </div>
 </div>
 
