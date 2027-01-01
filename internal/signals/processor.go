@@ -53,11 +53,21 @@ type Processor struct {
 	// rrCursor 是顺序轮询的游标（key = group:<id> 或 legacy）。
 	rrCursor map[string]int
 
+	// nowFunc returns the current clock; nil defaults to time.Now.
+	nowFunc func() time.Time
+
 	// orders counts in-flight order goroutines so shutdown can wait for them.
 	// An atomic counter is used instead of sync.WaitGroup because a connection
 	// that is still winding down may call Handle (and therefore Add) while
 	// Stop is already waiting, which is illegal for WaitGroup reuse.
 	orders atomic.Int64
+}
+
+func (p *Processor) now() time.Time {
+	if p != nil && p.nowFunc != nil {
+		return p.nowFunc()
+	}
+	return time.Now()
 }
 
 func NewProcessor(cfg *config.Manager, logger *logs.Logger, orderClient *order.Client, balanceProviders ...BalanceProvider) *Processor {
@@ -537,11 +547,22 @@ func (p *Processor) groupMatchedAccounts(sig Signal, action string, tasks []conf
 }
 
 func (p *Processor) handleStrategySignal(source string, sig Signal, cfg config.Config, action, amount, unit string, applySkip bool) {
+	currentTime := p.now()
 	for _, st := range cfg.Strategies {
 		if !st.Enabled {
 			continue
 		}
 		if st.ID != sig.Strategy && st.Name != sig.Strategy {
+			continue
+		}
+
+		disabled, matchedRange, err := config.IsTimeDisabled(st.DisabledTimeRanges, currentTime)
+		if err != nil {
+			p.logger.Error("signal", fmt.Sprintf("strategy=[%s] invalid disabled time ranges: %v", st.Name, err))
+			continue
+		}
+		if disabled {
+			p.logger.Info("signal", fmt.Sprintf("source=%s strategy=[%s] ignored by disabled time range current=%s matched=%s ranges=%s", source, st.Name, currentTime.Format("15:04"), matchedRange, config.FormatTimeRanges(st.DisabledTimeRanges)))
 			continue
 		}
 
@@ -675,13 +696,14 @@ func (p *Processor) executeTask(source string, sig Signal, task config.TaskConfi
 func isFallbackError(err error) bool {
 	return errors.Is(err, order.ErrOrderLimitReached) ||
 		errors.Is(err, order.ErrRetryExhausted) ||
-		errors.Is(err, order.ErrAccountUnavailable)
+		errors.Is(err, order.ErrAccountUnavailable) ||
+		errors.Is(err, order.ErrSymbolNotSupported)
 }
 
 // executeTaskWithFallback is used by single-account dispatch modes (random and
 // round-robin). If the selected account is unavailable (order limit reached,
-// login expired, banned, etc.), it automatically tries the other matched
-// executable accounts.
+// symbol not supported, login expired, banned, etc.), it automatically tries
+// the other matched executable accounts.
 func (p *Processor) executeTaskWithFallback(source string, sig Signal, primary config.TaskConfig, matched []config.TaskConfig, action, amount, unit, period, matchedRange string, amountFor func(config.TaskConfig) string) {
 	p.logger.Info("signal", fmt.Sprintf("source=%s orderID=%v strategy=[%s] account=[%s] action=%s symbol=%s amount=%s unit=%s period=%s timeRange=%s", source, sig.OrderID, sig.Strategy, primary.Name, action, sig.Symbol, amount, unit, period, matchedRange))
 
@@ -708,7 +730,7 @@ func (p *Processor) executeTaskWithFallback(source string, sig Signal, primary c
 
 		if isFallbackError(err) {
 			p.logger.Error("signal", fmt.Sprintf("account=[%s] order error: %v, trying another executable account", t.Name, err))
-			p.tryFallbackOrder(source, sig, matched, t.ID, r, amountFor)
+			p.tryFallbackOrder(source, sig, matched, t.ID, err, r, amountFor)
 			return
 		}
 
@@ -723,10 +745,16 @@ const (
 
 // tryFallbackOrder attempts the remaining matched accounts in a loop. It starts
 // with the account after the one that just failed, cycles through every matched
-// account, and repeats the full cycle fallbackRounds times.
-func (p *Processor) tryFallbackOrder(source string, sig Signal, matched []config.TaskConfig, excludeID string, req order.PlaceOrderRequest, amountFor func(config.TaskConfig) string) {
+// account, and repeats the full cycle fallbackRounds times. Accounts that
+// report ErrSymbolNotSupported are never retried again for this signal.
+func (p *Processor) tryFallbackOrder(source string, sig Signal, matched []config.TaskConfig, excludeID string, initialErr error, req order.PlaceOrderRequest, amountFor func(config.TaskConfig) string) {
 	if len(matched) == 0 {
 		return
+	}
+
+	skipIDs := make(map[string]bool)
+	if errors.Is(initialErr, order.ErrSymbolNotSupported) && excludeID != "" {
+		skipIDs[excludeID] = true
 	}
 
 	start := 0
@@ -743,11 +771,18 @@ func (p *Processor) tryFallbackOrder(source string, sig Signal, matched []config
 	total := len(matched) * fallbackRounds
 	attempt := 0
 	for round := 0; round < fallbackRounds; round++ {
+		if len(skipIDs) >= len(matched) {
+			p.logger.Info("signal", fmt.Sprintf("all %d matched accounts skipped (symbol not supported), stop fallback", len(matched)))
+			return
+		}
 		if round > 0 {
 			time.Sleep(fallbackRoundDelay)
 		}
 		for i := 0; i < len(matched); i++ {
-			task := matched[(start+attempt)%len(matched)]
+			task := matched[(start+i)%len(matched)]
+			if skipIDs[task.ID] {
+				continue
+			}
 			attempt++
 
 			amt := req.Amount
@@ -758,7 +793,7 @@ func (p *Processor) tryFallbackOrder(source string, sig Signal, matched []config
 			r.Amount = amt
 			r.Source = "fallback"
 
-			p.logger.Info("signal", fmt.Sprintf("source=%s orderID=%v strategy=[%s] account=[%s] fallback attempt=%d/%d round=%d/%d after order limit symbol=%s amount=%s unit=%s", source, sig.OrderID, sig.Strategy, task.Name, attempt, total, round+1, fallbackRounds, sig.Symbol, amt, req.Unit))
+			p.logger.Info("signal", fmt.Sprintf("source=%s orderID=%v strategy=[%s] account=[%s] fallback attempt=%d/%d round=%d/%d symbol=%s amount=%s unit=%s", source, sig.OrderID, sig.Strategy, task.Name, attempt, total, round+1, fallbackRounds, sig.Symbol, amt, req.Unit))
 
 			ctx, cancel := context.WithTimeout(context.Background(), p.orderTimeout(task))
 			err := p.order.PlaceOrder(ctx, task, r)
@@ -768,12 +803,22 @@ func (p *Processor) tryFallbackOrder(source string, sig Signal, matched []config
 				return
 			}
 
+			if errors.Is(err, order.ErrSymbolNotSupported) {
+				skipIDs[task.ID] = true
+				p.logger.Error("signal", fmt.Sprintf("account=[%s] fallback order error: %v, skip account and continue to next", task.Name, err))
+				continue
+			}
+
 			if isFallbackError(err) {
 				p.logger.Error("signal", fmt.Sprintf("account=[%s] fallback order error: %v, continue to next account", task.Name, err))
 				continue
 			}
 
 			p.logger.Error("signal", fmt.Sprintf("account=[%s] fallback order error: %v", task.Name, err))
+			return
+		}
+		if len(skipIDs) >= len(matched) {
+			p.logger.Info("signal", fmt.Sprintf("all %d matched accounts skipped (symbol not supported), stop fallback", len(matched)))
 			return
 		}
 		if round+1 < fallbackRounds {

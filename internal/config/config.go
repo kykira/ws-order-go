@@ -129,10 +129,11 @@ type StrategyGroupConfig struct {
 // StrategyConfig groups several account groups. A signal with matching
 // strategy name/id dispatches to every enabled group of the strategy.
 type StrategyConfig struct {
-	ID      string                `json:"id"`
-	Name    string                `json:"name"`
-	Enabled bool                  `json:"enabled"`
-	Groups  []StrategyGroupConfig `json:"groups"`
+	ID                 string                `json:"id"`
+	Name               string                `json:"name"`
+	Enabled            bool                  `json:"enabled"`
+	DisabledTimeRanges []TimeRange           `json:"disabledTimeRanges,omitempty"`
+	Groups             []StrategyGroupConfig `json:"groups"`
 }
 
 type Config struct {

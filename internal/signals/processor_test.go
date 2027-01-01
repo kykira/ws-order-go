@@ -267,3 +267,66 @@ func TestPreferIdleBinanceTasks(t *testing.T) {
 		t.Fatalf("all-full candidates = %d, want 3", len(got))
 	}
 }
+
+func TestIsFallbackErrorIncludesSymbolNotSupported(t *testing.T) {
+	if !isFallbackError(order.ErrSymbolNotSupported) {
+		t.Fatal("ErrSymbolNotSupported should trigger fallback")
+	}
+}
+
+func TestStrategyDisabledTimeRangesBlocksDownstream(t *testing.T) {
+	logger := logs.NewLogger(50)
+	proc := NewProcessor(nil, logger, nil)
+	fixedTime, _ := time.Parse("15:04", "23:15")
+	proc.nowFunc = func() time.Time { return fixedTime }
+
+	cfg := config.Config{
+		Tasks: []config.TaskConfig{
+			{ID: "acc-1", Name: "BN-1", Type: "binance", Enabled: true},
+		},
+		Strategies: []config.StrategyConfig{
+			{
+				ID:      "eth-30m-v8",
+				Name:    "eth-30m-v8",
+				Enabled: true,
+				DisabledTimeRanges: []config.TimeRange{
+					{Start: "22:00", End: "06:00"},
+				},
+				Groups: []config.StrategyGroupConfig{
+					{
+						ID:       "g1",
+						Name:     "G1",
+						Enabled:  true,
+						Dispatch: "round-robin",
+						Accounts: []config.StrategyGroupAccountConfig{
+							{AccountID: "acc-1", Amount: "50"},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	// If dispatchGroup ran with proc.order == nil, executeTaskWithFallback would
+	// panic when calling PlaceOrder. Completing cleanly proves downstream
+	// execution was blocked by DisabledTimeRanges.
+	proc.handleStrategySignal("upstream", Signal{
+		Action:   "buy",
+		Symbol:   "ETHUSDT",
+		Strategy: "eth-30m-v8",
+		Period:   "30m",
+	}, cfg, "buy", "", "", false)
+	proc.WaitOrders(500 * time.Millisecond)
+
+	entries := logger.Entries()
+	found := false
+	for _, e := range entries {
+		if contains(e.Message, "ignored by disabled time range") && contains(e.Message, "22:00-06:00") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected disabled time range log entry, got %+v", entries)
+	}
+}

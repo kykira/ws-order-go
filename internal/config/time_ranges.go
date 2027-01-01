@@ -6,7 +6,10 @@ import (
 	"time"
 )
 
-const MaxTimeRangesPerTask = 4
+const (
+	MaxTimeRangesPerTask             = 4
+	MaxDisabledTimeRangesPerStrategy = 8
+)
 
 type TimeRange struct {
 	Start string `json:"start"`
@@ -104,6 +107,11 @@ func PrepareStrategies(strategies []StrategyConfig) error {
 			return fmt.Errorf("duplicate strategy id %q", key)
 		}
 		seenStrategy[key] = true
+
+		st.DisabledTimeRanges = normalizeTimeRanges(st.DisabledTimeRanges)
+		if err := validateDisabledTimeRanges(st.DisabledTimeRanges); err != nil {
+			return fmt.Errorf("strategy[%s] invalid: %w", key, err)
+		}
 
 		for gi := range st.Groups {
 			g := &st.Groups[gi]
@@ -205,6 +213,62 @@ func validateTask(task TaskConfig) error {
 	return nil
 }
 
+func validateDisabledTimeRanges(ranges []TimeRange) error {
+	if len(ranges) > MaxDisabledTimeRangesPerStrategy {
+		return fmt.Errorf("disabledTimeRanges exceed limit %d", MaxDisabledTimeRangesPerStrategy)
+	}
+
+	for idx, tr := range ranges {
+		label := fmt.Sprintf("disabledTimeRanges[%d]", idx)
+		if tr.Start == "" || tr.End == "" {
+			return fmt.Errorf("%s start and end are both required", label)
+		}
+		startMinute, err := parseAnyClockMinute(tr.Start)
+		if err != nil {
+			return fmt.Errorf("%s start: %w", label, err)
+		}
+		endMinute, err := parseAnyClockMinute(tr.End)
+		if err != nil {
+			return fmt.Errorf("%s end: %w", label, err)
+		}
+		if startMinute == endMinute {
+			return fmt.Errorf("%s start and end cannot be the same", label)
+		}
+	}
+
+	return nil
+}
+
+// IsTimeDisabled reports whether now falls inside any configured blackout
+// range. Empty configuration means never disabled.
+func IsTimeDisabled(ranges []TimeRange, now time.Time) (bool, string, error) {
+	ranges = normalizeTimeRanges(ranges)
+	if len(ranges) == 0 {
+		return false, "", nil
+	}
+
+	currentMinute := now.Hour()*60 + now.Minute()
+	for _, tr := range ranges {
+		startMinute, err := parseAnyClockMinute(tr.Start)
+		if err != nil {
+			return false, "", err
+		}
+		endMinute, err := parseAnyClockMinute(tr.End)
+		if err != nil {
+			return false, "", err
+		}
+		if startMinute == endMinute {
+			return false, "", fmt.Errorf("invalid time range %s-%s", tr.Start, tr.End)
+		}
+
+		if minuteInRange(currentMinute, startMinute, endMinute) {
+			return true, formatTimeRange(tr), nil
+		}
+	}
+
+	return false, "", nil
+}
+
 // IsTimeAllowed reports whether now falls in at least one configured time range.
 // Empty configuration means allow all trigger signals.
 func IsTimeAllowed(ranges []TimeRange, now time.Time) (bool, string, error) {
@@ -272,6 +336,14 @@ func canonicalClock(value string) string {
 		return value
 	}
 	return parsed.Format("15:04")
+}
+
+func parseAnyClockMinute(value string) (int, error) {
+	parsed, err := time.Parse("15:04", value)
+	if err != nil {
+		return 0, fmt.Errorf("must use HH:MM format")
+	}
+	return parsed.Hour()*60 + parsed.Minute(), nil
 }
 
 func parseClockMinute(value string) (int, error) {

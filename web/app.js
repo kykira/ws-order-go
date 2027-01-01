@@ -855,8 +855,9 @@ function collectPayload() {
   const dispatch = $("dispatchMode")?.value || "round-robin";
   const upstreams = collectUpstreams();
   const tasks = collectTasks().map(n);
-  validate(tasks); stateTasks = tasks;
   const strategies = collectStrategies();
+  validate(tasks, strategies);
+  stateTasks = tasks;
   stateStrategies = strategies;
   return { upstreams, wsServer, dispatch, tasks, strategies };
 }
@@ -1122,6 +1123,7 @@ function ns(s) {
     id,
     name: id,
     enabled: s.enabled!==false,
+    disabledTimeRanges: ctr(s.disabledTimeRanges),
     groups: Array.isArray(s.groups) ? s.groups.map(ng) : []
   };
 }
@@ -1148,7 +1150,7 @@ function ng(g) {
 }
 
 function defaultGroup() { return ng({ id:rid("grp"), name:"新分组", enabled:true, dispatch:"random", accounts:[] }); }
-function defaultStrategy() { return ns({ name:rid("strategy"), enabled:true, groups:[defaultGroup()] }); }
+function defaultStrategy() { return ns({ name:rid("strategy"), enabled:true, disabledTimeRanges:[], groups:[defaultGroup()] }); }
 
 function renderStrategies(ss) {
   setText("rl-nav-strategies", String(ss?.length || 0));
@@ -1156,6 +1158,17 @@ function renderStrategies(ss) {
   if (!ss?.length) { c.innerHTML = '<div class="rl-empty-box">NO ROUTING STRATEGIES // 暂无策略，点击"+ 策略"添加</div>'; return; }
   c.innerHTML = ss.map((s,i) => strategyCard(s,i+1)).join("\n");
   bindStrategies(c);
+}
+
+function strategyDisabledTRHtml(sid, ranges) {
+  const rs = ntr(ranges);
+  if (!rs.length) return '<div class="time-range-empty">24H OPEN // 未配置关闭时段（全天允许触发下游下单）</div>';
+  return rs.map((r,i) => `<div class="flex items-center gap-1.5">
+    <input class="rl-input rl-input-sm rl-mono w-20" data-strategy-tr-field="start" data-index="${i}" value="${esc(r.start)}" placeholder="22:00" />
+    <span class="rl-sec-meta">→</span>
+    <input class="rl-input rl-input-sm rl-mono w-20" data-strategy-tr-field="end" data-index="${i}" value="${esc(r.end)}" placeholder="06:00" />
+    <button type="button" class="rl-btn rl-btn-sm rl-btn-danger" data-action="delete-strategy-disabled-range" data-strategy-id="${esc(sid)}" data-index="${i}">✕</button>
+  </div>`).join("\n");
 }
 
 function strategyCard(s, idx) {
@@ -1170,6 +1183,13 @@ function strategyCard(s, idx) {
         <button class="rl-btn rl-btn-sm" data-action="add-group" data-strategy-id="${s.id}">+ 分组</button>
         <button class="rl-btn rl-btn-sm rl-btn-danger" data-action="delete-strategy" data-strategy-id="${s.id}">✕</button>
       </div>
+    </div>
+    <div class="rl-strategy-window">
+      <div class="rl-strategy-window-head">
+        <label class="rl-label mb-0">关闭时间段 // BLACKOUT WINDOW <span style="font-weight:400;opacity:.75">(时段内不触发下游下单，支持任意 HH:MM 与跨日)</span></label>
+        <button type="button" class="rl-btn rl-btn-sm" data-action="add-strategy-disabled-range" data-strategy-id="${esc(s.id)}">+ 关闭时段</button>
+      </div>
+      <div class="rl-strategy-window-list" data-strategy-disabled-ranges="1" data-strategy-id="${esc(s.id)}">${strategyDisabledTRHtml(s.id, s.disabledTimeRanges)}</div>
     </div>
     <div class="space-y-2" data-groups-container>${groupsHtml}</div>
   </div>`;
@@ -1262,6 +1282,14 @@ function groupHtml(g) {
   </div>`;
 }
 
+function colStrategyDisabledTR(card) {
+  return [...card.querySelectorAll("[data-strategy-tr-field='start']")].map(s => {
+    const i = s.getAttribute("data-index");
+    const e = card.querySelector(`[data-strategy-tr-field='end'][data-index='${cssEscape(i)}']`);
+    return { start: String(s.value || "").trim(), end: String(e?.value || "").trim() };
+  });
+}
+
 function bindStrategies(container) {
   const sidOf = (el) => {
     const card = el.closest('[data-strategy-card]');
@@ -1272,7 +1300,7 @@ function bindStrategies(container) {
   container.querySelectorAll('[data-action="delete-strategy"]').forEach(b => {
     b.addEventListener("click", () => {
       const id = sidOf(b);
-      stateStrategies = stateStrategies.filter(s => s.id !== id);
+      stateStrategies = collectStrategies(true).filter(s => s.id !== id);
       renderStrategies(stateStrategies);
       markConfigDirty(true);
     });
@@ -1280,6 +1308,7 @@ function bindStrategies(container) {
   container.querySelectorAll('[data-action="add-group"]').forEach(b => {
     b.addEventListener("click", () => {
       const id = sidOf(b);
+      stateStrategies = collectStrategies(true);
       const st = stateStrategies.find(s => s.id === id);
       if (st) { st.groups.push(defaultGroup()); renderStrategies(stateStrategies); markConfigDirty(true); }
     });
@@ -1288,17 +1317,46 @@ function bindStrategies(container) {
     b.addEventListener("click", () => {
       const gid = b.getAttribute("data-group-id");
       const id = sidOf(b);
+      stateStrategies = collectStrategies(true);
       const st = stateStrategies.find(s => s.id === id);
       if (st) { st.groups = st.groups.filter(g => g.id !== gid); renderStrategies(stateStrategies); markConfigDirty(true); }
     });
   });
+  container.querySelectorAll('[data-action="add-strategy-disabled-range"]').forEach(b => {
+    b.addEventListener("click", () => {
+      const id = sidOf(b);
+      stateStrategies = collectStrategies(true);
+      const st = stateStrategies.find(s => s.id === id);
+      if (!st) return;
+      if (!Array.isArray(st.disabledTimeRanges)) st.disabledTimeRanges = [];
+      if (st.disabledTimeRanges.length >= 8) { showToast("每个策略最多配置 8 个关闭时段", "error"); return; }
+      st.disabledTimeRanges.push({ start: "", end: "" });
+      renderStrategies(stateStrategies);
+      markConfigDirty(true);
+    });
+  });
+  container.querySelectorAll('[data-action="delete-strategy-disabled-range"]').forEach(b => {
+    b.addEventListener("click", () => {
+      const id = sidOf(b);
+      const idx = +b.getAttribute("data-index");
+      stateStrategies = collectStrategies(true);
+      const st = stateStrategies.find(s => s.id === id);
+      if (st) {
+        st.disabledTimeRanges = ntr(st.disabledTimeRanges).filter((_, i) => i !== idx);
+        renderStrategies(stateStrategies);
+        markConfigDirty(true);
+      }
+    });
+  });
 }
 
-function collectStrategies() {
+function collectStrategies(keepEmptyRanges = false) {
   return [...document.querySelectorAll('[data-strategy-card]')].map(card => {
     const g = f => { const e = card.querySelector(`[data-field="${f}"]`); return e ? e.value : ""; };
     const gc = f => { const e = card.querySelector(`[data-field="${f}"]`); return !!(e && e.checked); };
     const id = String(g("strategy-id")||"").trim() || card.getAttribute("data-strategy-id") || rid("strategy");
+    const rawDisabled = colStrategyDisabledTR(card);
+    const disabledTimeRanges = keepEmptyRanges ? rawDisabled : ctr(rawDisabled);
     const groups = [...card.querySelectorAll('[data-group-card]')].map(gcrd => {
       const gid = gcrd.getAttribute("data-group-id") || rid("grp");
       const gg = f => { const e = gcrd.querySelector(`[data-field="${f}"]`); return e ? e.value : ""; };
@@ -1328,15 +1386,29 @@ function collectStrategies() {
       });
       return { id: gid, name: String(gg("group-name")||"").trim()||gid, enabled: gchk("group-enabled"), dispatch: String(gg("group-dispatch")||"random").trim()||"random", accounts };
     });
-    return { id, name: id, enabled: gc("strategy-enabled"), groups };
+    return { id, name: id, enabled: gc("strategy-enabled"), disabledTimeRanges, groups };
   });
 }
 
-function validate(ts) { ts.forEach(t=>{ vtr(t); }); }
+function validate(ts, ss) {
+  ts.forEach(t => { vtr(t); });
+  (ss || []).forEach(s => { vstr(s); });
+}
 function vtr(t) { const r=ctr(t.timeRanges); if(r.length>4) throw new Error(`账号[${t.name}] 最多4段`);
   r.forEach((x,i)=>{ const l=`账号[${t.name}] 时段#${i+1}`; if(!x.start||!x.end) throw new Error(`${l} 起止必填`);
     const sm=pm(x.start,l), em=pm(x.end,l); if(sm===em) throw new Error(`${l} 起止不能相同`); }); }
+function vstr(s) {
+  const r = ctr(s.disabledTimeRanges);
+  if (r.length > 8) throw new Error(`策略[${s.id}] 关闭时段最多 8 段`);
+  r.forEach((x, i) => {
+    const l = `策略[${s.id}] 关闭时段#${i+1}`;
+    if (!x.start || !x.end) throw new Error(`${l} 起止必填`);
+    const sm = pmAny(x.start, l), em = pmAny(x.end, l);
+    if (sm === em) throw new Error(`${l} 起止不能相同`);
+  });
+}
 function pm(v,l) { if(!/^\d{2}:\d{2}$/.test(v)) throw new Error(`${l} 需HH:MM格式`); const [h,m]=v.split(":").map(Number); if(h<0||h>23||(m!==0&&m!==30)) throw new Error(`${l} 仅支持整点或半点`); return h*60+m; }
+function pmAny(v,l) { if(!/^\d{2}:\d{2}$/.test(v)) throw new Error(`${l} 需HH:MM格式`); const [h,m]=v.split(":").map(Number); if(h<0||h>23||m<0||m>59) throw new Error(`${l} 需有效24小时时间`); return h*60+m; }
 
 // ── WS Status ──
 

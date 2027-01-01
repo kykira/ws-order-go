@@ -2024,6 +2024,35 @@ button.rl-sheet-lead {
   margin-left: auto;
 }
 
+.rl-strategy-window {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.55rem 0.7rem;
+  background: var(--rl-surface-2);
+  border-top: 1px solid var(--rl-border-soft);
+  border-left: 2px solid var(--rl-vhs-red);
+}
+
+.rl-strategy-window-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.rl-strategy-window-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.75rem;
+  align-items: center;
+}
+
+.rl-strategy-window-list .time-range-empty {
+  width: 100%;
+}
+
 .rl-group-head {
   display: flex;
   align-items: center;
