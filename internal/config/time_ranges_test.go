@@ -247,3 +247,29 @@ func TestPrepareStrategies_ValidatesDisabledTimeRanges(t *testing.T) {
 		t.Fatalf("expected invalid clock to fail")
 	}
 }
+
+func TestStrategyDirectionFlagsRoundTrip(t *testing.T) {
+	cfgPath := t.TempDir() + "/config.json"
+	mgr, err := LoadManager(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadManager: %v", err)
+	}
+	err = mgr.Update(func(c *Config) {
+		c.Strategies = []StrategyConfig{
+			{ID: "st-long-off", Name: "st-long-off", Enabled: true, DisableLong: true},
+			{ID: "st-short-off", Name: "st-short-off", Enabled: true, DisableShort: true},
+		}
+	})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	reloaded, err := LoadManager(cfgPath)
+	if err != nil {
+		t.Fatalf("reload LoadManager: %v", err)
+	}
+	got := reloaded.Get().Strategies
+	if len(got) != 2 || !got[0].DisableLong || got[0].DisableShort || got[1].DisableLong || !got[1].DisableShort {
+		t.Fatalf("unexpected direction flags after reload: %+v", got)
+	}
+}

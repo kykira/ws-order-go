@@ -2017,6 +2017,25 @@ button.rl-sheet-lead {
 
 .rl-strategy-id-input { width: 13rem; min-width: 0; }
 
+.rl-strategy-dir-flags {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.22rem 0.55rem;
+  background: var(--rl-surface-2);
+  border: 1px solid var(--rl-border-soft);
+  border-radius: 2px;
+}
+
+.rl-dir-flag-label {
+  gap: 0.32rem;
+}
+
+.switch-danger input:checked + .switch-track {
+  background: var(--rl-down);
+  border-color: var(--rl-down);
+}
+
 .rl-strategy-actions {
   display: flex;
   align-items: center;

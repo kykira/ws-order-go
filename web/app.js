@@ -1123,6 +1123,8 @@ function ns(s) {
     id,
     name: id,
     enabled: s.enabled!==false,
+    disableLong: !!s.disableLong,
+    disableShort: !!s.disableShort,
     disabledTimeRanges: ctr(s.disabledTimeRanges),
     groups: Array.isArray(s.groups) ? s.groups.map(ng) : []
   };
@@ -1150,7 +1152,7 @@ function ng(g) {
 }
 
 function defaultGroup() { return ng({ id:rid("grp"), name:"新分组", enabled:true, dispatch:"random", accounts:[] }); }
-function defaultStrategy() { return ns({ name:rid("strategy"), enabled:true, disabledTimeRanges:[], groups:[defaultGroup()] }); }
+function defaultStrategy() { return ns({ name:rid("strategy"), enabled:true, disableLong:false, disableShort:false, disabledTimeRanges:[], groups:[defaultGroup()] }); }
 
 function renderStrategies(ss) {
   setText("rl-nav-strategies", String(ss?.length || 0));
@@ -1179,6 +1181,10 @@ function strategyCard(s, idx) {
       <span class="rl-index-stamp">S${code}</span>
       <input class="rl-input rl-mono font-semibold rl-strategy-id-input" data-field="strategy-id" value="${esc(s.id)}" title="策略ID（name/id已统一，直接改这里）" />
       <label class="switch-label"><span>启用</span><span class="switch"><input type="checkbox" data-field="strategy-enabled" ${s.enabled?"checked":""} onchange="this.closest('.rl-dossier-card')?.classList.toggle('is-enabled', this.checked)" /><span class="switch-track"></span></span></label>
+      <div class="rl-strategy-dir-flags">
+        <label class="switch-label rl-dir-flag-label" title="开启后，该策略收到做多(buy/long)信号时将直接拦截，不触发下游下单"><span>禁做多</span><span class="switch switch-danger"><input type="checkbox" data-field="strategy-disable-long" ${s.disableLong?"checked":""} /><span class="switch-track"></span></span></label>
+        <label class="switch-label rl-dir-flag-label" title="开启后，该策略收到做空(sell/short)信号时将直接拦截，不触发下游下单"><span>禁做空</span><span class="switch switch-danger"><input type="checkbox" data-field="strategy-disable-short" ${s.disableShort?"checked":""} /><span class="switch-track"></span></span></label>
+      </div>
       <div class="rl-strategy-actions">
         <button class="rl-btn rl-btn-sm" data-action="add-group" data-strategy-id="${s.id}">+ 分组</button>
         <button class="rl-btn rl-btn-sm rl-btn-danger" data-action="delete-strategy" data-strategy-id="${s.id}">✕</button>
@@ -1386,7 +1392,7 @@ function collectStrategies(keepEmptyRanges = false) {
       });
       return { id: gid, name: String(gg("group-name")||"").trim()||gid, enabled: gchk("group-enabled"), dispatch: String(gg("group-dispatch")||"random").trim()||"random", accounts };
     });
-    return { id, name: id, enabled: gc("strategy-enabled"), disabledTimeRanges, groups };
+    return { id, name: id, enabled: gc("strategy-enabled"), disableLong: gc("strategy-disable-long"), disableShort: gc("strategy-disable-short"), disabledTimeRanges, groups };
   });
 }
 

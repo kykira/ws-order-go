@@ -546,6 +546,24 @@ func (p *Processor) groupMatchedAccounts(sig Signal, action string, tasks []conf
 	return matched
 }
 
+func isLongAction(action string) bool {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "buy", "long":
+		return true
+	default:
+		return false
+	}
+}
+
+func isShortAction(action string) bool {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "sell", "short":
+		return true
+	default:
+		return false
+	}
+}
+
 func (p *Processor) handleStrategySignal(source string, sig Signal, cfg config.Config, action, amount, unit string, applySkip bool) {
 	currentTime := p.now()
 	for _, st := range cfg.Strategies {
@@ -553,6 +571,15 @@ func (p *Processor) handleStrategySignal(source string, sig Signal, cfg config.C
 			continue
 		}
 		if st.ID != sig.Strategy && st.Name != sig.Strategy {
+			continue
+		}
+
+		if st.DisableLong && isLongAction(action) {
+			p.logger.Info("signal", fmt.Sprintf("source=%s strategy=[%s] action=%s ignored by disableLong", source, st.Name, action))
+			continue
+		}
+		if st.DisableShort && isShortAction(action) {
+			p.logger.Info("signal", fmt.Sprintf("source=%s strategy=[%s] action=%s ignored by disableShort", source, st.Name, action))
 			continue
 		}
 

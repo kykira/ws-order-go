@@ -132,6 +132,8 @@ type StrategyConfig struct {
 	ID                 string                `json:"id"`
 	Name               string                `json:"name"`
 	Enabled            bool                  `json:"enabled"`
+	DisableLong        bool                  `json:"disableLong,omitempty"`
+	DisableShort       bool                  `json:"disableShort,omitempty"`
 	DisabledTimeRanges []TimeRange           `json:"disabledTimeRanges,omitempty"`
 	Groups             []StrategyGroupConfig `json:"groups"`
 }

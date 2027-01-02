@@ -330,3 +330,71 @@ func TestStrategyDisabledTimeRangesBlocksDownstream(t *testing.T) {
 		t.Fatalf("expected disabled time range log entry, got %+v", entries)
 	}
 }
+
+func TestStrategyDisableLongAndShortBlocksDownstream(t *testing.T) {
+	cases := []struct {
+		name         string
+		disableLong  bool
+		disableShort bool
+		action       string
+		wantLog      string
+	}{
+		{name: "disableLong blocks buy", disableLong: true, action: "buy", wantLog: "ignored by disableLong"},
+		{name: "disableLong blocks long", disableLong: true, action: "long", wantLog: "ignored by disableLong"},
+		{name: "disableShort blocks sell", disableShort: true, action: "sell", wantLog: "ignored by disableShort"},
+		{name: "disableShort blocks short", disableShort: true, action: "short", wantLog: "ignored by disableShort"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			logger := logs.NewLogger(50)
+			proc := NewProcessor(nil, logger, nil)
+
+			cfg := config.Config{
+				Tasks: []config.TaskConfig{
+					{ID: "acc-1", Name: "BN-1", Type: "binance", Enabled: true},
+				},
+				Strategies: []config.StrategyConfig{
+					{
+						ID:           "eth-30m-v8",
+						Name:         "eth-30m-v8",
+						Enabled:      true,
+						DisableLong:  tc.disableLong,
+						DisableShort: tc.disableShort,
+						Groups: []config.StrategyGroupConfig{
+							{
+								ID:       "g1",
+								Name:     "G1",
+								Enabled:  true,
+								Dispatch: "round-robin",
+								Accounts: []config.StrategyGroupAccountConfig{
+									{AccountID: "acc-1", Amount: "50"},
+								},
+							},
+						},
+					},
+				},
+			}
+
+			// proc.order == nil would panic if dispatchGroup executed an order.
+			proc.handleStrategySignal("upstream", Signal{
+				Action:   tc.action,
+				Symbol:   "ETHUSDT",
+				Strategy: "eth-30m-v8",
+				Period:   "30m",
+			}, cfg, tc.action, "", "", false)
+			proc.WaitOrders(500 * time.Millisecond)
+
+			found := false
+			for _, e := range logger.Entries() {
+				if contains(e.Message, tc.wantLog) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("expected log containing %q, got %+v", tc.wantLog, logger.Entries())
+			}
+		})
+	}
+}
