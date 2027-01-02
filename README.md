@@ -219,3 +219,132 @@ http://localhost:9946/
 - 本服务引入了 `http.Client` 连接池机制，极大降低了高频下单时的 TCP 握手延迟并避免了端口泄漏。
 - SSE 日志流包含了自动清理机制，页面在断线重连时会自动清空陈旧日志，确保监控面板的流畅与准确。
 - 本项目涉及自动化交易与资产操作，请在投入生产环境前，使用测试账号或小额资金进行充分的验证。
+- ApeX 任务依赖 Node（`helper/apex/sign-helper.mjs`），其余平台不会启动 Node。
+
+---
+
+## ApeX Omni 事件合约（type = `apex`）
+
+接入 ApeX Omni 的「事件合约」下单：`POST /api/v3/event/create-order`。
+请求同时要过 **API 层 HMAC**、**zkLink MuSig 订单签名**、**reCAPTCHA Enterprise 令牌**三层，
+本服务已全部内置，配置里只需要填账号凭证与合约映射。
+
+### 1. 任务配置
+
+```json
+{
+  "id": "apex-eth",
+  "name": "ApeX-ETH",
+  "type": "apex",
+  "enabled": true,
+  "randomDelaySeconds": "0-1",
+  "auth": {
+    "apiKey": "……",
+    "apiSecret": "……",
+    "passphrase": "……",
+    "l1Sig": "0x……（65 字节 onboarding personal_sign 签名）",
+    "userId": "2383348966357221376",
+    "accountId": "927010546055643239",
+    "address": "0x……（ethereumAddress）",
+    "deviceId": "……（App 抓包里的 device-id，固定不变）",
+    "orderMode": "EVENT_ORDER_MODE_CASH",
+    "mrrFile": "helper/apex/mrr-default.b64",
+    "proxy": "http://127.0.0.1:18080"
+  },
+  "symbols": {
+    "ETHUSDT": { "contractId": "11" }
+  }
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `apiKey` / `apiSecret` / `passphrase` | 网页会话 `localStorage.apex_h5_user` → `sigs[address].apiKey` 里的三项 |
+| `l1Sig` | 同一对象里的 `l1Sig`（钱包 onboarding 签名，用于派生 L2 私钥） |
+| `userId` / `accountId` | 同一对象里的 `userId` / `accountId` |
+| `address` | 可选，`apex-ethereum-address` 头 |
+| `deviceId` | 可选，App 设备指纹头；留空则不发 `device-id` |
+| `orderMode` | `cash` / `bonus` / `mixed`（或完整枚举），默认 `EVENT_ORDER_MODE_CASH` |
+| `mrrFile` / `mrr` | reCAPTCHA 令牌刷新用的 protobuf 模板。`mrr` 为 base64 字符串；`mrrFile` 为文件路径，默认 `helper/apex/mrr-default.b64`（从 iOS App 抓包提取） |
+| `proxy` | 可选，该任务独立代理（订单 / 余额 / 令牌刷新 / 结算共用） |
+| `symbols[SYMBOL].contractId` | 该交易对在事件合约里的 `contractId`（未配置时任务按 `symbol not supported` 跳过并走 fallback） |
+
+周期直接由信号里的 `period` 换算：`3m` → `180`、`5m` → `300`、`10m` → `600`、`15m` → `900`、`30m` → `1800`、`1h` → `3600`。
+`action=buy` → `EVENT_DIRECTION_CALL`，`action=sell` → `EVENT_DIRECTION_PUT`。
+
+#### 事件合约清单（来自页面 `eventConfig`）
+
+| contractId | 名称 | 支持周期(秒) | 备注 |
+|---|---|---|---|
+| 10 | BTCUSDT | 180 / 300 / 600 / 900 / 1800 / 3600 | 3m/5m/10m/15m/30m/1h |
+| 11 | ETHUSDT | 180 / 300 / 600 / 900 / 1800 | 无 1h |
+| 12 | XAUUSDT | 180 / 300 / 600 / 1800 | 无 15m、1h |
+| 13 | XAGUSDT | 180 / 300 / 600 / 1800 | 无 15m、1h |
+| 14 | CLUSDT | 180 / 300 / 600 / 900 | 无 30m、1h |
+
+最小下单 2 USDT；单笔上限随周期 100/200/500 USDT；同周期最大持仓数 BTC 5、ETH/XAU/XAG/CL 3（来自 eventConfig）。
+不在该合约周期列表里的 `period` 会由服务端拒绝（业务错误，不会误下成别的周期）。
+
+### 2. 三层签名/验证怎么做的
+
+1. **reCAPTCHA 令牌**（`internal/apex/apex.go` → `CaptchaToken`）：
+   重放 App 的 `POST https://www.recaptcha.net/recaptcha/api3/mrr`（protobuf 模板），
+   从响应里截取 ≥1000 字符的 base64url 串作为 token，拼成 `google,<sitekey>,<token>`。
+   该令牌一次性、约 120s 有效，所以**每单都重新取**。
+2. **zkLink MuSig 订单签名**（`internal/apex/signer.go` + `helper/apex/sign-helper.mjs`）：
+   `preimage = userId + clientOrderId + contractId + period + direction + amount + accountId`
+   → `keccak256` → 对 `FIELD_MODULUS` 取模 → 十六进制串 UTF-8 字节 → wasm `signMusig`。
+   Go 侧常驻一个 Node 子进程（首次下单时懒启动，互斥串行，崩溃自动重启一次），
+   支持 `APEX_NODE` / `APEX_SIGN_HELPER` 环境变量覆盖路径。
+3. **API 层 HMAC**（`SignHMAC`）：
+   `APEX-SIGNATURE = base64(HMAC-SHA256(key=base64(apiSecret), msg=timestamp+"POST"+path+qs(sorted, 未 URL 编码)))`；
+   实际发送的 form body 与签名消息用同一组（键排序）参数，只是 body 做了 percent-encode。
+
+### 3. 抗识别 / 风控处理
+
+- **TLS 指纹**：ApeX 任务用 `profiles.Safari_IOS_26_0`（与 iOS App 的 CFNetwork 一致），其他平台仍是 `Chrome_144`。
+- **请求头**：按 App 抓包的字段与顺序发送（`platform: app_ios`、`package-name`、`app-mode`、`device-id`、
+  `app-version`、`build-number`、`app-name`、`env`、`accept-language`、`apex-ethereum-address`…），
+  每次请求生成新的 `request-id`（UUIDv4）。
+- **服务器对时**：`/api/v3/time` 取交易所毫秒时钟（每任务缓存 30s），时间戳与 HMAC 用同一个值。
+- **单次令牌**：每单重新取 reCAPTCHA 令牌，不复用；`RISK_NEED_CAPTCHA_TOKEN` 时换全新
+  `clientOrderId` + 新令牌重试（最多 3 次，带 350~550ms 退避抖动），耗尽后按「账号不可用」触发多账号 fallback。
+- **随机延迟**：支持 `randomDelaySeconds`（如 `0-1`、`1-3`），同一信号多账号不会同一时刻齐发。
+- **连接复用**：每任务一个长连接 tls-client（连接池复用，避免频繁握手）。
+
+### 4. 余额与结算
+
+- 余额：`GET /api/v3/new-account` → `eventWallets`（USDT）。
+  可用余额 = `balance - pendingWithdrawAmount`（用于动态仓位/权重）；面板总额 = `balance + lockedOrderAmount`。
+- 结算：`internal/settle` 每 2 分钟拉一次 `GET /api/v3/event/order-history`，
+  把 `EVENT_ORDER_RESULT_WIN/LOSE` 回填到订单表并计入当日统计（WIN 的 payout = amount + pnl）。
+
+### 5. 面板一键导入 ApeX 账号
+
+1. 浏览器打开 `https://m.omni.apex.exchange` 并登录该账号；
+2. DevTools Console 执行（`apex_h5_user` 可能在 localStorage 或 sessionStorage）：
+
+   ```js
+   copy(localStorage.getItem('apex_h5_user') || sessionStorage.getItem('apex_h5_user'))
+   ```
+
+3. 面板任意账号卡片点 **「ApeX 账号」** → 粘贴 → 自动填充：
+   - `type: apex` 与 `auth`（apiKey / apiSecret / passphrase / l1Sig / userId / accountId / address）
+   - `symbols`（BTCUSDT 10 / ETHUSDT 11 / XAUUSDT 12 / XAGUSDT 13 / CLUSDT 14）
+   - `deviceId`（默认填抓包的 device-id）、`orderMode`（默认 CASH）、`mrrFile`（默认 `helper/apex/mrr-default.b64`）
+   - `name`（ApeX）、`valueBuy/valueSell`（CALL/PUT）、`randomDelaySeconds`（0-1，若为空）
+4. 点「保存配置」。
+
+也可以粘贴 `session_json.py` 那种精简 JSON：`{apiKey:{key,secret,passphrase}, l1Sig, userId, accountId, address}`。
+`proxy` 字段沿用卡片上已有值（新卡片为空，需要走代理时手动填 `http://127.0.0.1:18080`）。
+`apex_h5_user` 含 `apiKey.secret` 与 `l1Sig`，属交易凭证，只在本机面板粘贴。
+
+### 6. 测试
+
+```bash
+go test ./internal/apex/ ./internal/order/ ./internal/settle/
+```
+
+`internal/apex` 覆盖 HMAC 向量、令牌截取、定点数、订单响应解析、请求构建；
+`internal/order` 覆盖 ApeX 成功下单、风控重试（新 clientOrderId/新令牌）、符号未映射、风控耗尽。
+真实 wasm 签名器的测试在缺少 Node 的环境会自动 skip。

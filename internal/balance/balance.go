@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kykira/ws-order-go/internal/apex"
 	"github.com/kykira/ws-order-go/internal/config"
 	"github.com/kykira/ws-order-go/internal/logs"
 )
@@ -82,6 +83,11 @@ type Service struct {
 	snapshotMu   sync.Mutex
 	snapshotPath string
 
+	// ApeX balance is fetched over a Safari/iOS tls-client (same fingerprint as
+	// the order path), cached per task id.
+	apexMu      sync.Mutex
+	apexClients map[string]apex.Doer
+
 	startOnce sync.Once
 	stopOnce  sync.Once
 	stopCh    chan struct{}
@@ -93,6 +99,7 @@ func NewService(cfgMgr *config.Manager, logger *logs.Logger) *Service {
 		logger:       logger,
 		httpClient:   &http.Client{Timeout: 20 * time.Second},
 		balances:     map[string]Info{},
+		apexClients:  map[string]apex.Doer{},
 		snapshotPath: filepath.Join("data", "daily_balance.json"),
 		stopCh:       make(chan struct{}),
 	}
@@ -418,6 +425,20 @@ func (s *Service) FetchAll(ctx context.Context) {
 			}
 			info.Platform = "hibt"
 			s.set(task.ID, info)
+
+		case "apex":
+			if strings.TrimSpace(task.Auth["apiKey"]) == "" || strings.TrimSpace(task.Auth["apiSecret"]) == "" || strings.TrimSpace(task.Auth["l1Sig"]) == "" {
+				s.setError(task.ID, "apex", fmt.Errorf("missing apiKey/apiSecret/l1Sig"))
+				continue
+			}
+			info, err := s.fetchApexBalance(ctx, task)
+			if err != nil {
+				s.logger.Error("balance", fmt.Sprintf("task=[%s] fetch ApeX balance error: %v", task.Name, err))
+				s.setError(task.ID, "apex", err)
+				continue
+			}
+			info.Platform = "apex"
+			s.set(task.ID, info)
 		}
 	}
 
@@ -608,6 +629,63 @@ func usableBalance(s string) (float64, bool) {
 		return 0, false
 	}
 	return v, true
+}
+
+// apexHTTPClient returns (and caches) the ApeX balance client of a task.
+func (s *Service) apexHTTPClient(task config.TaskConfig) (apex.Doer, error) {
+	s.apexMu.Lock()
+	defer s.apexMu.Unlock()
+	if hc, ok := s.apexClients[task.ID]; ok {
+		return hc, nil
+	}
+	hc, err := apex.NewHTTPClient(strings.TrimSpace(task.Auth["proxy"]), 20)
+	if err != nil {
+		return nil, err
+	}
+	if s.apexClients == nil {
+		s.apexClients = map[string]apex.Doer{}
+	}
+	s.apexClients[task.ID] = hc
+	return hc, nil
+}
+
+// fetchApexBalance reads the event wallet USDT balance.
+//
+//	Futures (used for dynamic sizing / weights) = balance - pendingWithdrawAmount
+//	Total   (panel)                             = balance + lockedOrderAmount
+//
+// which mirrors the web front-end's mergeEventWallets().
+func (s *Service) fetchApexBalance(ctx context.Context, task config.TaskConfig) (Info, error) {
+	acc, err := apex.AccountFromTask(task)
+	if err != nil {
+		return Info{}, err
+	}
+	hc, err := s.apexHTTPClient(task)
+	if err != nil {
+		return Info{}, err
+	}
+	// Signed GET: the web interceptor aligns the timestamp to whole seconds.
+	ts := time.Now().UnixMilli() / 1000 * 1000
+	available, total, err := apex.FetchBalance(ctx, hc, acc, ts)
+	if err != nil {
+		return Info{}, err
+	}
+	availF, ok := usableBalance(available)
+	if !ok {
+		return Info{}, fmt.Errorf("unparseable available balance %q", available)
+	}
+	if availF < 0 {
+		availF = 0
+	}
+	totalF, ok := usableBalance(total)
+	if !ok {
+		return Info{}, fmt.Errorf("unparseable total balance %q", total)
+	}
+	return Info{
+		Total:     strconv.FormatFloat(totalF, 'f', 2, 64),
+		Futures:   strconv.FormatFloat(availF, 'f', 2, 64),
+		UpdatedAt: time.Now(),
+	}, nil
 }
 
 func (s *Service) fetchTurboFlowBalance(ctx context.Context, task config.TaskConfig) (Info, error) {

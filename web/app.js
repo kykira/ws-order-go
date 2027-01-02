@@ -762,7 +762,7 @@ function renderRollingTotal(el, value) {
 // 有余额来源的平台：必须与后端 balance.FetchAll 支持的账号类型保持一致，
 // 否则账号即使拉到了余额，页面也不会展示（也不会计入总额）。
 function hasBalanceSource(type) {
-  return type === "binance" || type === "turboflow" || type === "hibt";
+  return type === "binance" || type === "turboflow" || type === "hibt" || type === "apex";
 }
 
 function enabledBalanceTasks() {
@@ -776,7 +776,7 @@ function renderBalanceTags(data, tasks) {
     const info = data[t.id];
     const hasError = info && info.error;
     const amount = !info ? "--" : (hasError ? "余额⚠️" : `${info.total || "0.00"} USDT`);
-    const typeCls = `rl-tag-${["binance", "turboflow", "hibt"].includes(t.type) ? t.type : "raw"}`;
+    const typeCls = `rl-tag-${["binance", "turboflow", "hibt", "apex"].includes(t.type) ? t.type : "raw"}`;
     const title = hasError ? ` title="${esc(info.error)}"` : "";
     return `<span class="rl-balance-chip ${hasError ? "is-error" : ""}"${title}>
       <span class="rl-balance-chip-name">${esc(t.name)}</span>
@@ -901,6 +901,7 @@ function defaultTask() { return n({ id:rid("acct"), name:"New Account", enabled:
 function platformDefaults(type) {
   if (type === "turboflow") return { valueBuy: "1", valueSell: "3" };
   if (type === "hibt") return { valueBuy: "1", valueSell: "-1" };
+  if (type === "apex") return { valueBuy: "CALL", valueSell: "PUT" };
   if (type === "raw") return { valueBuy: "buy", valueSell: "sell" };
   return { valueBuy: "LONG", valueSell: "SHORT" };
 }
@@ -973,6 +974,7 @@ function authPlaceholder(type) {
   if (type === "binance") return '{"csrftoken":"...","p20t":"..."}';
   if (type === "hibt") return '{"v":"...","x-auth-token":"...","authorization":"..."}';
   if (type === "turboflow") return '{"authorization":"...","uid":"...","biz-pf":"..."}';
+  if (type === "apex") return '{"apiKey":"...","apiSecret":"...","passphrase":"...","l1Sig":"0x...","userId":"...","accountId":"...","deviceId":"...","orderMode":"EVENT_ORDER_MODE_CASH","mrrFile":"helper/apex/mrr-default.b64"}';
   return '{}';
 }
 
@@ -982,7 +984,7 @@ function authDisplayValue(t) {
 }
 
 function platformBadge(type) {
-  const cls = ["binance", "hibt", "turboflow"].includes(type) ? `rl-tag-${type}` : "rl-tag-raw";
+  const cls = ["binance", "hibt", "turboflow", "apex"].includes(type) ? `rl-tag-${type}` : "rl-tag-raw";
   return `<span class="rl-tag ${cls}">${esc(type)}</span>`;
 }
 
@@ -1004,6 +1006,7 @@ function card(t, idx) {
         <button class="rl-btn rl-btn-sm rl-btn-binance" onclick="promptImportPlatformToken('${id}','binance')">币安 Token</button>
         <button class="rl-btn rl-btn-sm rl-btn-hibt" onclick="promptImportPlatformToken('${id}','hibt')">HIBT Token</button>
         <button class="rl-btn rl-btn-sm rl-btn-turboflow" onclick="promptImportPlatformToken('${id}','turboflow')">TF Token</button>
+        <button class="rl-btn rl-btn-sm rl-btn-apex" title="${esc(APEX_IMPORT_TIP)}" onclick="promptImportApexAccount('${id}')">ApeX 账号</button>
         <button class="rl-btn rl-btn-sm rl-btn-buy" data-action="test-buy" data-task-id="${id}">▲ BUY</button>
         <button class="rl-btn rl-btn-sm rl-btn-sell" data-action="test-sell" data-task-id="${id}">▼ SELL</button>
         <button class="rl-btn rl-btn-sm rl-btn-danger" data-action="delete" data-task-id="${id}">✕</button>
@@ -1012,7 +1015,7 @@ function card(t, idx) {
 
     <!-- Row: Platform & Auth -->
     <div class="rl-field-row">
-      <div class="rl-field-fixed"><label class="rl-label">平台 // PLATFORM</label><select class="rl-select rl-mono w-full" data-field="type" onchange="onAccountTypeChange(this)">${["binance","hibt","turboflow","raw"].map(m=>`<option ${t.type===m?"selected":""}>${m}</option>`).join("")}</select></div>
+      <div class="rl-field-fixed"><label class="rl-label">平台 // PLATFORM</label><select class="rl-select rl-mono w-full" data-field="type" onchange="onAccountTypeChange(this)">${["binance","hibt","turboflow","apex","raw"].map(m=>`<option ${t.type===m?"selected":""}>${m}</option>`).join("")}</select></div>
       <div class="rl-field-grow"><label class="rl-label">鉴权 // AUTH PAYLOAD</label><textarea class="rl-textarea rl-mono w-full resize-y" rows="3" data-field="auth" placeholder="${esc(authPlaceholder(t.type))}">${esc(authDisplayValue(t))}</textarea></div>
     </div>
 
@@ -1242,7 +1245,7 @@ function groupHtml(g) {
             ${stateTasks.map(t => {
               const binding = (g.accounts||[]).find(a => a.accountId === t.id) || { amount: "" };
               const isChecked = (g.accounts||[]).some(a => a.accountId === t.id);
-              const typeCls = ["binance", "hibt", "turboflow"].includes(t.type) ? `rl-tag-${t.type}` : "rl-tag-raw";
+              const typeCls = ["binance", "hibt", "turboflow", "apex"].includes(t.type) ? `rl-tag-${t.type}` : "rl-tag-raw";
               return `<tr class="${isChecked ? "is-checked" : ""}">
                 <td>
                   <label class="rl-group-acct-label">
@@ -1582,6 +1585,111 @@ function promptImportPlatformToken(tid, type) {
 }
 
 window.promptImportPlatformToken = promptImportPlatformToken;
+
+// ── ApeX 账号导入 ──
+// 粘贴下面任一来源的 JSON 即可自动填充 auth / 合约映射：
+//  1) 网页控制台：copy(localStorage.getItem('apex_h5_user') || sessionStorage.getItem('apex_h5_user'))
+//  2) 反代/脚本导出的精简会话：{apiKey:{key,secret,passphrase}, l1Sig, userId, accountId, address}
+const APEX_DEFAULT_DEVICE_ID = "10d8ac8427193dfeddeb8d81b9ea82d3951b196309d0bbb46fffbe12c137ebf2";
+// 「ApeX 账号」按钮的 hover 提示（原生 title 属性，悬浮才显示，不占布局）
+const APEX_IMPORT_TIP = "ApeX 账号导入：\n1) 在 Chrome 登录 https://m.omni.apex.exchange（用同一个钱包或账号）；\n2) 在 Console 中运行：copy(localStorage.getItem('apex_h5_user') || sessionStorage.getItem('apex_h5_user'))；\n3) 点本按钮，把复制的内容粘贴进弹出的输入框。";
+const APEX_DEFAULT_SYMBOLS = {
+  BTCUSDT: { contractId: "10" },
+  ETHUSDT: { contractId: "11" },
+  XAUUSDT: { contractId: "12" },
+  XAGUSDT: { contractId: "13" },
+  CLUSDT: { contractId: "14" }
+};
+
+function parseApexSession(text) {
+  let j;
+  try { j = JSON.parse(text); } catch (e) { throw new Error("不是合法 JSON"); }
+
+  // 精简会话（session_json.py 输出 / 手工整理）
+  if (j.l1Sig && (j.apiKey !== undefined || j.apiSecret !== undefined)) {
+    const ak = (j.apiKey && typeof j.apiKey === "object") ? j.apiKey : { key: j.apiKey };
+    return {
+      apiKey: String(ak.key || ak.apiKey || "").trim(),
+      apiSecret: String(ak.secret || j.apiSecret || "").trim(),
+      passphrase: String(ak.passphrase || j.passphrase || "").trim(),
+      l1Sig: String(j.l1Sig || "").trim(),
+      userId: String(j.userId ?? "").trim(),
+      accountId: String(j.accountId ?? "").trim(),
+      address: String(j.address || "").trim()
+    };
+  }
+
+  // apex_h5_user 原始结构：{version, state:{sigs:{0xaddr:{l1Sig,userId,accountId,apiKey:{key,secret,passphrase}}}, activeSubAccountAddress, mainAccountAddress}}
+  const st = j.state || j;
+  const sigs = st.sigs || {};
+  const pref = String(st.activeSubAccountAddress || st.mainAccountAddress || "").toLowerCase();
+  let addr = (pref && sigs[pref]) ? pref : (Object.keys(sigs).find(k => sigs[k] && sigs[k].l1Sig) || "");
+  const sig = sigs[addr];
+  if (!sig) throw new Error("未找到 sigs 里的签名账号");
+  const ak = sig.apiKey || {};
+  return {
+    apiKey: String(ak.key || ak.apiKey || "").trim(),
+    apiSecret: String(ak.secret || "").trim(),
+    passphrase: String(ak.passphrase || "").trim(),
+    l1Sig: String(sig.l1Sig || "").trim(),
+    userId: String(sig.userId ?? "").trim(),
+    accountId: String(sig.accountId ?? "").trim(),
+    address: String(sig.address || addr).trim()
+  };
+}
+
+function promptImportApexAccount(tid) {
+  const raw = prompt("粘贴 ApeX 会话 JSON：\n· 网页控制台 copy(localStorage.getItem('apex_h5_user') || sessionStorage.getItem('apex_h5_user'))\n· 或脚本导出的 {apiKey,l1Sig,userId,accountId,...}");
+  if (!raw || !raw.trim()) return;
+  let s;
+  try { s = parseApexSession(raw.trim()); } catch (e) { alert("解析失败: " + e.message); return; }
+  if (!s.apiKey || !s.apiSecret || !s.passphrase || !s.l1Sig || !s.userId || !s.accountId) {
+    alert("缺少字段：apiKey / apiSecret / passphrase / l1Sig / userId / accountId");
+    return;
+  }
+  const card = document.querySelector(`[data-task-card="1"][data-task-id="${cssEscape(tid)}"]`);
+  if (!card) return;
+
+  const authField = card.querySelector('[data-field="auth"]');
+  let prev = {};
+  try { prev = JSON.parse(authField?.value || "{}") || {}; } catch (e) { prev = {}; }
+  const auth = {
+    apiKey: s.apiKey,
+    apiSecret: s.apiSecret,
+    passphrase: s.passphrase,
+    l1Sig: s.l1Sig,
+    userId: s.userId,
+    accountId: s.accountId,
+    address: s.address || prev.address || "",
+    deviceId: prev.deviceId || APEX_DEFAULT_DEVICE_ID,
+    orderMode: prev.orderMode || "EVENT_ORDER_MODE_CASH",
+    mrrFile: prev.mrrFile || "helper/apex/mrr-default.b64",
+    proxy: prev.proxy ?? ""
+  };
+  if (authField) authField.value = authDisplayValue({ type: "apex", auth });
+  const typeField = card.querySelector('[data-field="type"]');
+  if (typeField) typeField.value = "apex";
+
+  const symField = card.querySelector('[data-field="symbols"]');
+  let symbols = {};
+  try { symbols = JSON.parse(symField?.value || "{}") || {}; } catch (e) { symbols = {}; }
+  if (!Object.keys(symbols).length) symbols = JSON.parse(JSON.stringify(APEX_DEFAULT_SYMBOLS));
+  if (symField) symField.value = JSON.stringify(symbols);
+
+  const setIfEmpty = (f, v) => { const e = card.querySelector(`[data-field="${f}"]`); if (e && (!e.value || e.value === "New Account")) e.value = v; };
+  setIfEmpty("name", "ApeX");
+  setIfEmpty("valueBuy", "CALL");
+  setIfEmpty("valueSell", "PUT");
+  const rd = card.querySelector('[data-field="randomDelaySeconds"]');
+  if (rd && !rd.value) rd.value = "0-1";
+
+  const st = stateTasks.find(t => t.id === tid);
+  if (st) { st.type = "apex"; st.auth = auth; st.symbols = symbols; }
+  markConfigDirty(true);
+  showToast("ApeX 账号已导入，记得点「保存配置」");
+}
+
+window.promptImportApexAccount = promptImportApexAccount;
 
 function parseCurl(s) {
   s=s.replace(/\\\n/g," ").replace(/\n/g," ");

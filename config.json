@@ -6,14 +6,14 @@
     {
       "id": "up-q2rpr5",
       "name": "eth",
-      "wsUrl": "wss://sub.kyssr.xyz/api/ws/connect",
+      "wsUrl": "wss://sub.kylan.pro/api/ws/connect",
       "wsKey": "ky",
       "enabled": true
     },
     {
       "id": "up-m7isbc",
       "name": "btc+eth30m",
-      "wsUrl": "wss://sub.kyssr.xyz/ws/engine",
+      "wsUrl": "wss://sub.kylan.pro/ws/engine",
       "wsKey": "",
       "enabled": true
     },
@@ -56,7 +56,6 @@
           "return_rate": "85"
         }
       },
-      "minOdds": "0.75",
       "enabled": true,
       "skipSignals": 0,
       "expiresAt": 0,
@@ -121,6 +120,47 @@
       "body": "{\"side\":\"{{action}}\",\"symbol\":\"{{symbol}}\",\"source\":\"HH8MC28R\",\"tf\":\"{{period}}\"}",
       "valueBuy": "long",
       "valueSell": "short"
+    },
+    {
+      "id": "apex-eth",
+      "name": "ApeX",
+      "type": "apex",
+      "auth": {
+        "accountId": "927010546055643239",
+        "address": "0x6579043a7d4867a4d158240f7ff076cba9b02be7",
+        "apiKey": "cdd851a9-9306-23c9-1b7c-d0204c94cb79",
+        "apiSecret": "1AAP2mjk6KJ3-ui4YsMR1jF-l5agfiKQC3sQ44EG",
+        "deviceId": "10d8ac8427193dfeddeb8d81b9ea82d3951b196309d0bbb46fffbe12c137ebf2",
+        "l1Sig": "0xa117f83a6a38f632d154513137e6fb0abf56719458607c8a34148e3824a9ab2b1aa7449dde8f85166f9ee9ffdbc9cdf972d90d4f8b39a18344ff0747dfb181c41b",
+        "mrrFile": "helper/apex/mrr-default.b64",
+        "orderMode": "EVENT_ORDER_MODE_CASH",
+        "passphrase": "Nfr3Vray33FLTaAnoyX-",
+        "proxy": "http://127.0.0.1:18080",
+        "userId": "2383348966357221376"
+      },
+      "symbols": {
+        "BTCUSDT": {
+          "contractId": "10"
+        },
+        "CLUSDT": {
+          "contractId": "14"
+        },
+        "ETHUSDT": {
+          "contractId": "11"
+        },
+        "XAGUSDT": {
+          "contractId": "13"
+        },
+        "XAUUSDT": {
+          "contractId": "12"
+        }
+      },
+      "randomDelaySeconds": "0-1",
+      "enabled": true,
+      "skipSignals": 0,
+      "expiresAt": 0,
+      "valueBuy": "CALL",
+      "valueSell": "PUT"
     }
   ],
   "strategies": [

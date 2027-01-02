@@ -20,13 +20,17 @@ FROM alpine:latest
 WORKDIR /app
 
 # Install ca-certificates for HTTPS requests
-RUN apk --no-cache add ca-certificates tzdata
+RUN apk --no-cache add ca-certificates tzdata nodejs
 
 # Copy the binary from the builder stage
 COPY --from=builder /app/wsorder-server /app/wsorder-server
 
 # Copy the web directory (required for the UI)
 COPY --from=builder /app/web /app/web
+
+# ApeX zkLink MuSig signer helper (Node + wasm). ApeX tasks need it; other
+# platform tasks never spawn Node.
+COPY --from=builder /app/helper /app/helper
 
 # Create a data directory for logs
 RUN mkdir -p /app/data && chmod 777 /app/data

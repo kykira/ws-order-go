@@ -17,6 +17,7 @@ import (
 	http "github.com/bogdanfinn/fhttp"
 	tls_client "github.com/bogdanfinn/tls-client"
 	"github.com/bogdanfinn/tls-client/profiles"
+	"github.com/kykira/ws-order-go/internal/apex"
 	"github.com/kykira/ws-order-go/internal/config"
 	"github.com/kykira/ws-order-go/internal/logs"
 	"github.com/kykira/ws-order-go/internal/orders"
@@ -58,6 +59,20 @@ type Client struct {
 
 	// recorder is optional and set once at startup; it feeds the order table.
 	recorder *orders.Store
+
+	// apexSigner produces the zkLink signature for ApeX event orders (Node
+	// helper wrapping the original wasm signer). Pluggable for tests.
+	apexSigner apex.PreimageSigner
+
+	// apexTime caches the /api/v3/time offset per task so the order timestamp
+	// follows the exchange clock (an anti-risk-control signal).
+	apexTimeMu     sync.Mutex
+	apexTimeOffset map[string]apexTimeEntry
+}
+
+type apexTimeEntry struct {
+	offsetMs int64
+	at       time.Time
 }
 
 // taskGate enforces a minimum interval between submissions to one account.
@@ -70,11 +85,16 @@ const turboflowSubmitInterval = 2 * time.Second
 
 func NewClient(logger *logs.Logger) *Client {
 	return &Client{
-		logger:      logger,
-		httpClients: make(map[string]tls_client.HttpClient),
-		taskGates:   make(map[string]*taskGate),
+		logger:         logger,
+		httpClients:    make(map[string]tls_client.HttpClient),
+		taskGates:      make(map[string]*taskGate),
+		apexSigner:     apex.DefaultSigner(),
+		apexTimeOffset: make(map[string]apexTimeEntry),
 	}
 }
+
+// SetApexSigner replaces the zkLink signer (tests use a stub).
+func (c *Client) SetApexSigner(s apex.PreimageSigner) { c.apexSigner = s }
 
 // gateFor returns the stable submit gate for one account/task id.
 func (c *Client) gateFor(taskID string) *taskGate {
@@ -406,11 +426,11 @@ func parseRandomDelay(raw string) (min, max time.Duration, ok bool) {
 	return time.Duration(minSec) * time.Second, time.Duration(maxSec) * time.Second, true
 }
 
-// MaxRandomDelay returns the longest configured random delay for a task. Only
-// Binance accounts use it, and callers add it to their order timeout so the
-// wait is not cut short by the context deadline.
+// MaxRandomDelay returns the longest configured random delay for a task.
+// Binance and ApeX accounts use it; callers add it to their order timeout so
+// the wait is not cut short by the context deadline.
 func MaxRandomDelay(task config.TaskConfig) time.Duration {
-	if task.Type != "binance" || task.RandomDelaySec == "" {
+	if (task.Type != "binance" && task.Type != "apex") || task.RandomDelaySec == "" {
 		return 0
 	}
 	_, max, ok := parseRandomDelay(task.RandomDelaySec)
@@ -420,10 +440,11 @@ func MaxRandomDelay(task config.TaskConfig) time.Duration {
 	return max
 }
 
-// randomDelay sleeps for a random duration before a Binance order is sent, so
-// that orders triggered by the same signal do not all fire at the same offset.
+// randomDelay sleeps for a random duration before a Binance/ApeX order is sent,
+// so that orders triggered by the same signal do not all fire at the same
+// offset (a burst of identical-timing orders is a classic risk-control signal).
 func (c *Client) randomDelay(ctx context.Context, task config.TaskConfig) error {
-	if task.Type != "binance" {
+	if task.Type != "binance" && task.Type != "apex" {
 		return nil
 	}
 	minDelay, maxDelay, ok := parseRandomDelay(task.RandomDelaySec)
@@ -434,7 +455,7 @@ func (c *Client) randomDelay(ctx context.Context, task config.TaskConfig) error 
 	if spread := maxDelay - minDelay; spread > 0 {
 		delay += time.Duration(rand.Int63n(int64(spread) + 1))
 	}
-	c.logger.Info("order", fmt.Sprintf("task=[%s] binance random delay %s (config=%s)", task.Name, delay, task.RandomDelaySec))
+	c.logger.Info("order", fmt.Sprintf("task=[%s] %s random delay %s (config=%s)", task.Name, task.Type, delay, task.RandomDelaySec))
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	select {
@@ -524,6 +545,13 @@ func (c *Client) PlaceOrder(ctx context.Context, task config.TaskConfig, req Pla
 	// Binance accounts may configure a random delay before the order is sent.
 	if err := c.randomDelay(ctx, task); err != nil {
 		return err
+	}
+
+	// ApeX Omni event contracts: the body carries a zkLink MuSig signature and
+	// a freshly minted reCAPTCHA token, so it is built in code instead of via
+	// the template path.
+	if task.Type == "apex" {
+		return c.placeApexOrder(ctx, task, req)
 	}
 
 	// Resolve dynamic action value
@@ -963,12 +991,23 @@ func (c *Client) httpClientForTask(task config.TaskConfig) (tls_client.HttpClien
 
 	// 直接创建客户端
 	jar := tls_client.NewCookieJar()
+	profile := profiles.Chrome_144
+	if task.Type == "apex" {
+		// The ApeX iOS app speaks CFNetwork/iOS TLS; keep the fingerprint
+		// consistent with the app User-Agent we send on order requests.
+		profile = profiles.Safari_IOS_26_0
+	}
 	options := []tls_client.HttpClientOption{
 		tls_client.WithTimeoutSeconds(30),
-		tls_client.WithClientProfile(profiles.Chrome_144),
+		tls_client.WithClientProfile(profile),
 		tls_client.WithNotFollowRedirects(),
 		tls_client.WithInsecureSkipVerify(),
 		tls_client.WithCookieJar(jar),
+	}
+	if task.Type == "apex" {
+		if proxyURL := strings.TrimSpace(task.Auth["proxy"]); proxyURL != "" {
+			options = append(options, tls_client.WithProxyUrl(proxyURL))
+		}
 	}
 	// apis.turboflow.xyz now negotiates h2 via ALPN, but tls-client's transport
 	// speaks HTTP/1.1, so the h2 SETTINGS frame is parsed as a malformed HTTP/1.x

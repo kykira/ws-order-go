@@ -1585,6 +1585,7 @@ button.rl-sheet-lead {
 .rl-tag-binance { background: var(--rl-warn-bg); color: var(--rl-warn); border-color: var(--rl-warn-border); }
 .rl-tag-hibt { background: var(--rl-info-bg); color: var(--rl-info); border-color: var(--rl-info-border); }
 .rl-tag-turboflow { background: var(--rl-purple-bg); color: var(--rl-purple); border-color: var(--rl-purple-border); }
+.rl-tag-apex { background: var(--rl-ok-bg, rgba(62, 207, 142, .12)); color: var(--rl-ok, #3ecf8e); border-color: var(--rl-ok-border, rgba(62, 207, 142, .35)); }
 .rl-tag-raw { background: var(--rl-surface-3); color: var(--rl-ink-2); border-color: var(--rl-border); }
 
 .rl-tag-up { background: var(--rl-up-bg); color: var(--rl-up); border-color: var(--rl-up-border); }
@@ -1690,6 +1691,9 @@ button.rl-sheet-lead {
 
 .rl-btn-turboflow { background: var(--rl-purple-bg); border-color: var(--rl-purple-border); color: var(--rl-purple); }
 .rl-btn-turboflow:hover { border-color: var(--rl-purple); }
+
+.rl-btn-apex { background: var(--rl-ok-bg, rgba(62, 207, 142, .12)); border-color: var(--rl-ok-border, rgba(62, 207, 142, .35)); color: var(--rl-ok, #3ecf8e); }
+.rl-btn-apex:hover { border-color: var(--rl-ok, #3ecf8e); }
 
 /* Industrial Rocker Switch */
 .switch-label {

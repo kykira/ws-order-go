@@ -13,11 +13,13 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/kykira/ws-order-go/internal/apex"
 	"github.com/kykira/ws-order-go/internal/config"
 	"github.com/kykira/ws-order-go/internal/logs"
 	"github.com/kykira/ws-order-go/internal/orders"
@@ -149,29 +151,37 @@ func (s *Service) pollOnce(ctx context.Context) {
 	next := make(map[string]AccountStat)
 
 	for _, task := range cfg.Tasks {
-		if task.Type != "binance" || !task.Enabled {
+		if !task.Enabled {
 			continue
 		}
-		if strings.TrimSpace(task.Auth["csrftoken"]) == "" || strings.TrimSpace(task.Auth["p20t"]) == "" {
-			next[task.ID] = AccountStat{AccountID: task.ID, AccountName: task.Name, Error: "missing csrftoken or p20t"}
-			continue
-		}
-
-		stat, err := s.pollAccount(ctx, task, start, now)
-		if err != nil {
-			s.logger.Error("settle", fmt.Sprintf("task=[%s] transaction history: %v", task.Name, err))
-			s.mu.RLock()
-			prev, ok := s.stats[task.ID]
-			s.mu.RUnlock()
-			if ok {
-				prev.Error = err.Error()
-				next[task.ID] = prev
-			} else {
-				next[task.ID] = AccountStat{AccountID: task.ID, AccountName: task.Name, Error: err.Error()}
+		switch task.Type {
+		case "binance":
+			if strings.TrimSpace(task.Auth["csrftoken"]) == "" || strings.TrimSpace(task.Auth["p20t"]) == "" {
+				next[task.ID] = AccountStat{AccountID: task.ID, AccountName: task.Name, Error: "missing csrftoken or p20t"}
+				continue
 			}
+			stat, err := s.pollAccount(ctx, task, start, now)
+			if err != nil {
+				s.logger.Error("settle", fmt.Sprintf("task=[%s] transaction history: %v", task.Name, err))
+				next[task.ID] = s.carryPrev(task, err)
+				continue
+			}
+			next[task.ID] = stat
+		case "apex":
+			if strings.TrimSpace(task.Auth["apiKey"]) == "" || strings.TrimSpace(task.Auth["apiSecret"]) == "" || strings.TrimSpace(task.Auth["l1Sig"]) == "" {
+				next[task.ID] = AccountStat{AccountID: task.ID, AccountName: task.Name, Error: "missing apiKey/apiSecret/l1Sig"}
+				continue
+			}
+			stat, err := s.pollApexAccount(ctx, task, start, now)
+			if err != nil {
+				s.logger.Error("settle", fmt.Sprintf("task=[%s] apex order history: %v", task.Name, err))
+				next[task.ID] = s.carryPrev(task, err)
+				continue
+			}
+			next[task.ID] = stat
+		default:
 			continue
 		}
-		next[task.ID] = stat
 	}
 
 	s.mu.Lock()
@@ -179,6 +189,91 @@ func (s *Service) pollOnce(ctx context.Context) {
 	s.updatedAt = now
 	s.windowStart = start
 	s.mu.Unlock()
+}
+
+// carryPrev keeps the last successful stat of an account and only records the
+// error, so a transient fetch failure does not reset the daily numbers.
+func (s *Service) carryPrev(task config.TaskConfig, err error) AccountStat {
+	s.mu.RLock()
+	prev, ok := s.stats[task.ID]
+	s.mu.RUnlock()
+	if ok {
+		prev.Error = err.Error()
+		return prev
+	}
+	return AccountStat{AccountID: task.ID, AccountName: task.Name, Error: err.Error()}
+}
+
+// pollApexAccount reconciles ApeX event-contract settlements from the
+// order-history endpoint (which only lists settled orders).
+//
+// A WIN's payout is amount + pnl (stake returned + profit); a LOSE pays 0.
+func (s *Service) pollApexAccount(ctx context.Context, task config.TaskConfig, start, now time.Time) (AccountStat, error) {
+	acc, err := apex.AccountFromTask(task)
+	if err != nil {
+		return AccountStat{}, err
+	}
+	hc, err := apex.NewHTTPClient(strings.TrimSpace(task.Auth["proxy"]), 20)
+	if err != nil {
+		return AccountStat{}, err
+	}
+	ts := now.UnixMilli() / 1000 * 1000
+	list, err := apex.FetchOrderHistory(ctx, hc, acc, ts, 100)
+	if err != nil {
+		return AccountStat{}, err
+	}
+
+	stat := AccountStat{AccountID: task.ID, AccountName: task.Name}
+	for _, o := range list {
+		amount, perr := strconv.ParseFloat(strings.TrimSpace(o.Amount), 64)
+		if perr != nil || amount <= 0 {
+			continue
+		}
+		orderTime := time.UnixMilli(o.OpenTime)
+		id, _, matched := s.orders.FindMatch(task.ID, amount, orderTime, matchWindow)
+
+		result := "pending"
+		var payout float64
+		var settledAt time.Time
+		switch strings.ToUpper(strings.TrimSpace(o.Result)) {
+		case apex.ResultWin:
+			result = "win"
+			pnl, e := strconv.ParseFloat(strings.TrimSpace(o.Pnl), 64)
+			if e != nil {
+				pnl = 0
+			}
+			payout = amount + pnl
+			settledAt = time.UnixMilli(o.SettleTime)
+			if o.SettleTime <= 0 {
+				settledAt = now
+			}
+		case apex.ResultLose:
+			result = "loss"
+			settledAt = time.UnixMilli(o.SettleTime)
+			if o.SettleTime <= 0 {
+				settledAt = now
+			}
+		}
+		if matched {
+			s.orders.SetResult(id, result, payout, settledAt)
+		}
+		if orderTime.Before(start) {
+			continue
+		}
+		stat.Orders++
+		stat.Staked += amount
+		switch result {
+		case "win":
+			stat.Wins++
+			stat.Payout += payout
+		case "loss":
+			stat.Losses++
+		default:
+			stat.Pending++
+		}
+	}
+	stat.Net = stat.Payout - stat.Staked
+	return stat, nil
 }
 
 func (s *Service) pollAccount(ctx context.Context, task config.TaskConfig, start, now time.Time) (AccountStat, error) {
