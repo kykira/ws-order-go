@@ -17,12 +17,15 @@ package apex
 import (
 	"bufio"
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
+	"compress/zlib"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,6 +39,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/andybalholm/brotli"
 	http "github.com/bogdanfinn/fhttp"
 	tls_client "github.com/bogdanfinn/tls-client"
 	"github.com/bogdanfinn/tls-client/profiles"
@@ -61,6 +65,10 @@ const (
 
 	// DefaultSitekey is the reCAPTCHA Enterprise site key of the ApeX iOS app.
 	DefaultSitekey = "6LdxO_ctAAAAAJiknVUhTsgscgBcIgto_taTZBhD"
+
+	// DefaultSentryKey is the public Sentry key the iOS app puts in the
+	// baggage/sentry-trace headers of its reCAPTCHA (mrr) request.
+	DefaultSentryKey = "c05a07dbc31ecc0ea33fe19ac4bce218"
 
 	DirectionCall = "EVENT_DIRECTION_CALL"
 	DirectionPut  = "EVENT_DIRECTION_PUT"
@@ -117,6 +125,7 @@ type Account struct {
 	Env         string
 	AcceptLang  string
 	RecaptchaUA string
+	SentryKey   string
 }
 
 func firstNonEmpty(vals ...string) string {
@@ -151,6 +160,7 @@ func AccountFromTask(task config.TaskConfig) (*Account, error) {
 		Env:         firstNonEmpty(auth["env"]),
 		AcceptLang:  firstNonEmpty(auth["acceptLanguage"]),
 		RecaptchaUA: firstNonEmpty(auth["recaptchaUserAgent"]),
+		SentryKey:   firstNonEmpty(auth["sentryKey"]),
 	}
 	if acc.APIKey == "" || acc.APISecret == "" || acc.Passphrase == "" {
 		return nil, errors.New("apex: missing apiKey/apiSecret/passphrase in task.auth")
@@ -173,6 +183,9 @@ func AccountFromTask(task config.TaskConfig) (*Account, error) {
 	}
 	if acc.RecaptchaUA == "" {
 		acc.RecaptchaUA = "app/" + acc.BuildNumber + " CFNetwork/3896.300.71.2.4 Darwin/27.3.0"
+	}
+	if acc.SentryKey == "" {
+		acc.SentryKey = DefaultSentryKey
 	}
 
 	acc.OrderMode = NormalizeOrderMode(firstNonEmpty(auth["orderMode"], auth["order_mode"]))
@@ -343,9 +356,10 @@ func NewRequestID() string {
 
 // ── HTTP helpers ───────────────────────────────────────────────────────────
 
-// ReadBody reads a response body and closes it. tls-client may or may not have
-// already transparently un-gzipped the body, so decide by the gzip magic bytes
-// rather than by Content-Encoding alone.
+// ReadBody reads a response body and closes it. The transport may or may not
+// have already decompressed the body, so gzip is detected by its magic bytes
+// and br/deflate are tried only when the header says so (falling back to the
+// raw bytes when the body turns out to be plain).
 func ReadBody(resp *http.Response) ([]byte, error) {
 	if resp == nil {
 		return nil, errors.New("apex: nil response")
@@ -360,7 +374,38 @@ func ReadBody(resp *http.Response) ([]byte, error) {
 		defer zr.Close()
 		return io.ReadAll(zr)
 	}
-	return io.ReadAll(br)
+	data, err := io.ReadAll(br)
+	if err != nil {
+		return nil, err
+	}
+	enc := strings.ToLower(resp.Header.Get("Content-Encoding"))
+	switch {
+	case strings.Contains(enc, "br"):
+		if out, e := io.ReadAll(brotli.NewReader(bytes.NewReader(data))); e == nil && len(out) > 0 {
+			return out, nil
+		}
+	case strings.Contains(enc, "deflate"):
+		if zr, e := zlib.NewReader(bytes.NewReader(data)); e == nil {
+			if out, e2 := io.ReadAll(zr); e2 == nil && len(out) > 0 {
+				return out, nil
+			}
+		}
+		if out, e := io.ReadAll(flate.NewReader(bytes.NewReader(data))); e == nil && len(out) > 0 {
+			return out, nil
+		}
+	}
+	return data, nil
+}
+
+// randomHex returns nBytes of crypto randomness as lowercase hex.
+func randomHex(nBytes int) string {
+	b := make([]byte, nBytes)
+	if _, err := rand.Read(b); err != nil {
+		for i := range b {
+			b[i] = byte(time.Now().UnixNano() >> (i % 8))
+		}
+	}
+	return hex.EncodeToString(b)
 }
 
 func setHeaders(req *http.Request, pairs [][2]string) {
@@ -541,12 +586,23 @@ func (a *Account) CaptchaToken(ctx context.Context, hc Doer) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// The app's reCAPTCHA request carries Sentry tracing headers
+	// (baggage + sentry-trace, freshly generated per request) and advertises
+	// br/deflate in addition to gzip. Header order follows the capture.
+	traceID := randomHex(16) // 32 hex
+	spanID := randomHex(8)   // 16 hex
+	release := strings.NewReplacer("@", "%40", "+", "%2B").Replace(
+		a.PackageName + "@" + a.AppVersion + "+" + a.BuildNumber)
+	baggage := "sentry-environment=production,sentry-public_key=" + a.SentryKey +
+		",sentry-release=" + release + ",sentry-trace_id=" + traceID
 	hdrs := [][2]string{
-		{"user-agent", a.RecaptchaUA},
-		{"accept", "*/*"},
-		{"accept-encoding", "gzip"},
-		{"accept-language", "zh-CN,zh-Hans;q=0.9"},
 		{"content-type", "application/x-protobuffer"},
+		{"user-agent", a.RecaptchaUA},
+		{"baggage", baggage},
+		{"accept", "*/*"},
+		{"accept-language", "zh-CN,zh-Hans;q=0.9"},
+		{"accept-encoding", "gzip, deflate, br"},
+		{"sentry-trace", traceID + "-" + spanID + "-0"},
 	}
 	for _, p := range hdrs {
 		req.Header.Set(p[0], p[1])

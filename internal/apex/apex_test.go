@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"reflect"
 	"strings"
@@ -290,5 +292,78 @@ func TestNewHTTPClientCreatesIOSProfile(t *testing.T) {
 	}
 	if hc == nil || reflect.ValueOf(hc).IsNil() {
 		t.Fatalf("nil http client")
+	}
+}
+
+// The mrr request must carry the app's header set, including freshly generated
+// Sentry tracing headers (baggage + sentry-trace) and the app's Accept-Encoding.
+func TestCaptchaTokenSendsAppHeaders(t *testing.T) {
+	type captured struct {
+		h    http.Header
+		body []byte
+	}
+	ch := make(chan captured, 1)
+	tok := strings.Repeat("Ab9_-", 240)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		ch <- captured{h: r.Header.Clone(), body: body}
+		_, _ = w.Write([]byte("\x00" + tok + "\x00_GRECAPTCHA_KC"))
+	}))
+	defer srv.Close()
+
+	prev := MrrURL
+	MrrURL = srv.URL
+	defer func() { MrrURL = prev }()
+
+	acc, err := AccountFromTask(config.TaskConfig{Type: "apex", Auth: apexAuth()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hc, err := NewHTTPClient("", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := acc.CaptchaToken(context.Background(), hc)
+	if err != nil {
+		t.Fatalf("CaptchaToken: %v", err)
+	}
+	if want := "google," + DefaultSitekey + "," + tok; got != want {
+		t.Fatalf("captchaToken = %q, want %q", got, want)
+	}
+
+	c := <-ch
+	if string(c.body) != string(acc.MrrBody) {
+		t.Fatalf("request body differs from mrr template (%d vs %d bytes)", len(c.body), len(acc.MrrBody))
+	}
+	wantH := map[string]string{
+		"Content-Type":    "application/x-protobuffer",
+		"User-Agent":      acc.RecaptchaUA,
+		"Accept":          "*/*",
+		"Accept-Language": "zh-CN,zh-Hans;q=0.9",
+		"Accept-Encoding": "gzip, deflate, br",
+	}
+	for k, v := range wantH {
+		if c.h.Get(k) != v {
+			t.Fatalf("header %s = %q, want %q", k, c.h.Get(k), v)
+		}
+	}
+	baggage := c.h.Get("baggage")
+	if !strings.Contains(baggage, "sentry-environment=production") ||
+		!strings.Contains(baggage, "sentry-public_key="+DefaultSentryKey) ||
+		!strings.Contains(baggage, "sentry-release=com.pro.apex%403.74.1%2B2026122800") {
+		t.Fatalf("unexpected baggage: %q", baggage)
+	}
+	trace := ""
+	for _, part := range strings.Split(baggage, ",") {
+		if strings.HasPrefix(part, "sentry-trace_id=") {
+			trace = strings.TrimPrefix(part, "sentry-trace_id=")
+		}
+	}
+	if len(trace) != 32 {
+		t.Fatalf("sentry trace id %q in baggage, want 32 hex chars", trace)
+	}
+	st := strings.Split(c.h.Get("sentry-trace"), "-")
+	if len(st) != 3 || st[0] != trace || len(st[1]) != 16 || st[2] != "0" {
+		t.Fatalf("sentry-trace = %q, want <trace(32)>-<span(16)>-0 matching baggage trace %q", c.h.Get("sentry-trace"), trace)
 	}
 }

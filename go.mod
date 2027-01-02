@@ -3,13 +3,13 @@ module github.com/kykira/ws-order-go
 go 1.26
 
 require (
+	github.com/andybalholm/brotli v1.2.0
 	github.com/bogdanfinn/fhttp v0.6.8
 	github.com/bogdanfinn/tls-client v1.14.0
 	github.com/gorilla/websocket v1.5.1
 )
 
 require (
-	github.com/andybalholm/brotli v1.2.0 // indirect
 	github.com/bdandy/go-errors v1.2.2 // indirect
 	github.com/bdandy/go-socks4 v1.2.3 // indirect
 	github.com/bogdanfinn/quic-go-utls v1.0.9-utls // indirect
