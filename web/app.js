@@ -1873,7 +1873,7 @@ async function refreshSettlements() {
 
   const accounts = (snap && snap.accounts) || [];
   if (!accounts.length) {
-    el.textContent = "SETTLEMENT // 暂无币安账号结算数据";
+    el.textContent = "SETTLEMENT // 暂无账号结算数据";
     return;
   }
 

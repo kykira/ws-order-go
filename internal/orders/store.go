@@ -56,6 +56,11 @@ type Record struct {
 	Result    string     `json:"result,omitempty"`
 	Payout    float64    `json:"payout,omitempty"`
 	SettledAt *time.Time `json:"settledAt,omitempty"`
+
+	// ClientOrderID is the exchange-side client order id when the platform lets
+	// us choose one (ApeX). It makes settlement matching exact instead of
+	// heuristic (amount + nearest time).
+	ClientOrderID string `json:"clientOrderId,omitempty"`
 }
 
 // diskFile is the on-disk envelope written to path.
@@ -227,6 +232,23 @@ func (s *Store) SetResult(id int64, result string, payout float64, settledAt tim
 		s.dirty = true
 		return
 	}
+}
+
+// FindByClientOrderID returns the record with this task + clientOrderId.
+// Used by platforms whose order history carries the client order id (ApeX),
+// so settlement matching does not depend on amount/time heuristics.
+func (s *Store) FindByClientOrderID(taskID, clientOrderID string) (int64, bool) {
+	if s == nil || clientOrderID == "" {
+		return 0, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.recs {
+		if r.TaskID == taskID && r.ClientOrderID == clientOrderID && r.Status == StatusSuccess {
+			return r.ID, true
+		}
+	}
+	return 0, false
 }
 
 // OpenCount returns how many successful orders for taskID/period were placed

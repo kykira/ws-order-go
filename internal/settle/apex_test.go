@@ -35,19 +35,19 @@ func TestPollApexAccountClassifiesWinLoss(t *testing.T) {
 			"data": map[string]any{
 				"orders": []map[string]any{
 					{
-						"id": "w1", "direction": "EVENT_DIRECTION_CALL", "amount": "2.000000000000000000",
+						"id": "w1", "clientOrderId": "cid-w1", "direction": "EVENT_DIRECTION_CALL", "amount": "2.000000000000000000",
 						"period": 180, "result": "EVENT_ORDER_RESULT_WIN", "pnl": "1.615732117286163800",
 						"status":   "EVENT_ORDER_STATUS_SETTLED",
 						"openTime": at(-10 * time.Minute).UnixMilli(), "settleTime": at(-7 * time.Minute).UnixMilli(),
 					},
 					{
-						"id": "l1", "direction": "EVENT_DIRECTION_PUT", "amount": "2.000000000000000000",
+						"id": "l1", "clientOrderId": "cid-l1", "direction": "EVENT_DIRECTION_PUT", "amount": "2.000000000000000000",
 						"period": 180, "result": "EVENT_ORDER_RESULT_LOSE", "pnl": "-2.000000000000000000",
 						"status":   "EVENT_ORDER_STATUS_SETTLED",
 						"openTime": at(-3 * time.Hour).UnixMilli(), "settleTime": at(-3*time.Hour + 180*time.Second).UnixMilli(),
 					},
 					{ // yesterday: reconciled but excluded from today's stats
-						"id": "y1", "direction": "EVENT_DIRECTION_CALL", "amount": "3.000000000000000000",
+						"id": "y1", "clientOrderId": "cid-y1", "direction": "EVENT_DIRECTION_CALL", "amount": "3.000000000000000000",
 						"period": 180, "result": "EVENT_ORDER_RESULT_WIN", "pnl": "2.400000000000000000",
 						"status":   "EVENT_ORDER_STATUS_SETTLED",
 						"openTime": at(-30 * time.Hour).UnixMilli(), "settleTime": at(-30*time.Hour + 180*time.Second).UnixMilli(),
@@ -73,14 +73,17 @@ func TestPollApexAccountClassifiesWinLoss(t *testing.T) {
 	}
 
 	store := orders.NewStore(50)
-	add := func(amount string, when time.Time) int64 {
+	add := func(amount string, when time.Time, cid string) int64 {
 		id := store.Begin(orders.Record{Account: "apx1", TaskID: "apx1", Amount: amount, Period: "3m", Action: "buy", Symbol: "ETHUSDT"})
-		store.Update(id, func(r *orders.Record) { r.Time = when; r.Status = orders.StatusSuccess })
+		store.Update(id, func(r *orders.Record) { r.Time = when; r.Status = orders.StatusSuccess; r.ClientOrderID = cid })
 		return id
 	}
-	winID := add("2", at(-10*time.Minute))
-	lossID := add("2", at(-3*time.Hour))
-	oldID := add("3", at(-30*time.Hour))
+	winID := add("2", at(-10*time.Minute), "cid-w1")
+	lossID := add("2", at(-3*time.Hour), "cid-l1")
+	oldID := add("3", at(-30*time.Hour), "cid-y1")
+	// Same amount, 1s apart: the amount+time heuristic could pick this one; the
+	// exact clientOrderId match must leave it untouched.
+	decoyID := add("2", at(-10*time.Minute+time.Second), "cid-decoy")
 
 	svc := NewService(newTestConfigManager(t, task), logs.NewLogger(20), store)
 	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.FixedZone("CST", 8*3600))
@@ -115,5 +118,8 @@ func TestPollApexAccountClassifiesWinLoss(t *testing.T) {
 	}
 	if got := byID[oldID]; got.Result != "win" {
 		t.Fatalf("yesterday record should still be reconciled: %+v", got)
+	}
+	if got := byID[decoyID]; got.Result != "" {
+		t.Fatalf("decoy record must not be matched: %+v", got)
 	}
 }

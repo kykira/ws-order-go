@@ -149,6 +149,11 @@ func (c *Client) placeApexOrder(ctx context.Context, task config.TaskConfig, req
 			c.logger.Error("order", fmt.Sprintf("%stask=[%s] apex build request error: %v", tag, task.Name, e))
 			return e
 		}
+		if recorder != nil {
+			// Remember the clientOrderId of this attempt so the settle poller can
+			// match the order-history entry exactly (no amount/time heuristic).
+			recorder.Update(recordID, func(r *orders.Record) { r.ClientOrderID = clientOrderID })
+		}
 
 		c.logger.Info("order", fmt.Sprintf("%stask=[%s]%s apex START amount=%s contract=%s period=%ss direction=%s clientOrderId=%s try=%d",
 			tag, task.Name, strategyPart, amount, contractID, periodSec, direction, clientOrderID, attempt))

@@ -230,7 +230,12 @@ func (s *Service) pollApexAccount(ctx context.Context, task config.TaskConfig, s
 			continue
 		}
 		orderTime := time.UnixMilli(o.OpenTime)
-		id, _, matched := s.orders.FindMatch(task.ID, amount, orderTime, matchWindow)
+		// Exact match via the clientOrderId we generated (ApeX order history
+		// echoes it); fall back to the amount+time heuristic for older records.
+		id, matched := s.orders.FindByClientOrderID(task.ID, o.ClientOrderID)
+		if !matched {
+			id, _, matched = s.orders.FindMatch(task.ID, amount, orderTime, matchWindow)
+		}
 
 		result := "pending"
 		var payout float64
