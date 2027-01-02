@@ -272,6 +272,12 @@ func TestIsFallbackErrorIncludesSymbolNotSupported(t *testing.T) {
 	if !isFallbackError(order.ErrSymbolNotSupported) {
 		t.Fatal("ErrSymbolNotSupported should trigger fallback")
 	}
+	if !isFallbackError(order.ErrMarketSuspended) {
+		t.Fatal("ErrMarketSuspended should trigger fallback")
+	}
+	if !isSkipAccountFallbackError(order.ErrMarketSuspended) {
+		t.Fatal("ErrMarketSuspended should skip account in fallback")
+	}
 }
 
 func TestStrategyDisabledTimeRangesBlocksDownstream(t *testing.T) {

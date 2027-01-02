@@ -191,6 +191,35 @@ func TestBinanceSymbolNotSupportedFallsBackImmediately(t *testing.T) {
 	}
 }
 
+// Binance 93420032 ("Market suspended.") must not retry: it returns
+// ErrMarketSuspended immediately so the processor falls back to the next account.
+func TestBinanceMarketSuspendedFallsBackImmediately(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		atomic.AddInt32(&calls, 1)
+		_, _ = w.Write([]byte(`{"code":"93420032","message":"Market suspended.","data":null,"success":false}`))
+	}))
+	defer srv.Close()
+
+	c, store := newRecordingClient()
+	withURLOverride(t, "binance", srv.URL)
+
+	err := c.PlaceOrder(context.Background(), binanceTask(), PlaceOrderRequest{
+		Amount: "75", Action: "buy", Symbol: "ETHUSDT", Period: "30m", Strategy: "eth-30m-v8",
+	})
+	if !errors.Is(err, ErrMarketSuspended) {
+		t.Fatalf("err = %v, want ErrMarketSuspended", err)
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("requests = %d, want 1 (no retry)", got)
+	}
+	rec := store.List(1)[0]
+	if rec.Status != orders.StatusFailed || rec.Attempts != 1 || rec.Code != "93420032" {
+		t.Fatalf("record = %+v", rec)
+	}
+}
+
 // Two concurrent TurboFlow orders for the same account must be spaced by the
 // 2s submit interval so the exchange does not reject one with 1021110.
 func TestTurboflowSubmitInterval(t *testing.T) {

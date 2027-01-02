@@ -42,6 +42,11 @@ var ErrAccountUnavailable = errors.New("account unavailable or expired")
 // the next available account.
 var ErrSymbolNotSupported = errors.New("symbol not supported for this account")
 
+// ErrMarketSuspended indicates the current account/exchange market is suspended
+// (e.g. Binance 93420032 "Market suspended."). The processor should skip retries
+// on this account and immediately fall back to the next available account.
+var ErrMarketSuspended = errors.New("market suspended for this account")
+
 type Client struct {
 	logger      *logs.Logger
 	clientsMu   sync.RWMutex
@@ -332,6 +337,18 @@ func isBinanceSymbolNotSupported(b bizResponse) bool {
 	}
 	alt := strings.ToLower(strings.TrimSpace(b.Msg))
 	return strings.Contains(alt, "symbol not supported")
+}
+
+func isBinanceMarketSuspended(b bizResponse) bool {
+	if string(b.Code) == "93420032" {
+		return true
+	}
+	msg := strings.ToLower(strings.TrimSpace(b.Message))
+	if strings.Contains(msg, "market suspended") {
+		return true
+	}
+	alt := strings.ToLower(strings.TrimSpace(b.Msg))
+	return strings.Contains(alt, "market suspended")
 }
 
 // binanceTimeIncrement maps a period onto the Binance event-contract time
@@ -845,6 +862,14 @@ func (c *Client) PlaceOrder(ctx context.Context, task config.TaskConfig, req Pla
 					c.logger.Info("order", fmt.Sprintf("%stask=[%s] symbol not supported (code=%s message=%q), fallback immediately", tag, task.Name, string(bizResp.Code), msg))
 					return fmt.Errorf("%w: binance error code=%s message=%q", ErrSymbolNotSupported, string(bizResp.Code), msg)
 				}
+				if task.Type == "binance" && isBinanceMarketSuspended(bizResp) {
+					msg := bizResp.Message
+					if msg == "" {
+						msg = bizResp.Msg
+					}
+					c.logger.Info("order", fmt.Sprintf("%stask=[%s] market suspended (code=%s message=%q), fallback immediately", tag, task.Name, string(bizResp.Code), msg))
+					return fmt.Errorf("%w: binance error code=%s message=%q", ErrMarketSuspended, string(bizResp.Code), msg)
+				}
 				if bizResp.Errno == "1021110" || (task.Type == "hibt" && (isHIBTHoldingLimit(bizResp) || isHIBTDuplicateOperation(bizResp))) {
 					sawRetryable = true
 					if recorder != nil {
@@ -898,6 +923,14 @@ func (c *Client) PlaceOrder(ctx context.Context, task config.TaskConfig, req Pla
 				}
 				c.logger.Info("order", fmt.Sprintf("%stask=[%s] symbol not supported (status=%d code=%s message=%q), fallback immediately", tag, task.Name, resp.StatusCode, string(bizResp.Code), msg))
 				return fmt.Errorf("%w: status=%d binance error code=%s message=%q", ErrSymbolNotSupported, resp.StatusCode, string(bizResp.Code), msg)
+			}
+			if task.Type == "binance" && isBinanceMarketSuspended(bizResp) {
+				msg := bizResp.Message
+				if msg == "" {
+					msg = bizResp.Msg
+				}
+				c.logger.Info("order", fmt.Sprintf("%stask=[%s] market suspended (status=%d code=%s message=%q), fallback immediately", tag, task.Name, resp.StatusCode, string(bizResp.Code), msg))
+				return fmt.Errorf("%w: status=%d binance error code=%s message=%q", ErrMarketSuspended, resp.StatusCode, string(bizResp.Code), msg)
 			}
 			if isAccountUnavailableCode(string(bizResp.Code)) {
 				c.logger.Error("order", fmt.Sprintf("%stask=[%s] account unavailable/expired status=%d code=%s", tag, task.Name, resp.StatusCode, string(bizResp.Code)))

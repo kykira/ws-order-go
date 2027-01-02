@@ -724,7 +724,15 @@ func isFallbackError(err error) bool {
 	return errors.Is(err, order.ErrOrderLimitReached) ||
 		errors.Is(err, order.ErrRetryExhausted) ||
 		errors.Is(err, order.ErrAccountUnavailable) ||
-		errors.Is(err, order.ErrSymbolNotSupported)
+		errors.Is(err, order.ErrSymbolNotSupported) ||
+		errors.Is(err, order.ErrMarketSuspended)
+}
+
+// isSkipAccountFallbackError reports whether an account should be skipped for
+// the remainder of fallback rounds on this signal.
+func isSkipAccountFallbackError(err error) bool {
+	return errors.Is(err, order.ErrSymbolNotSupported) ||
+		errors.Is(err, order.ErrMarketSuspended)
 }
 
 // executeTaskWithFallback is used by single-account dispatch modes (random and
@@ -773,14 +781,15 @@ const (
 // tryFallbackOrder attempts the remaining matched accounts in a loop. It starts
 // with the account after the one that just failed, cycles through every matched
 // account, and repeats the full cycle fallbackRounds times. Accounts that
-// report ErrSymbolNotSupported are never retried again for this signal.
+// report ErrSymbolNotSupported or ErrMarketSuspended are never retried again
+// for this signal.
 func (p *Processor) tryFallbackOrder(source string, sig Signal, matched []config.TaskConfig, excludeID string, initialErr error, req order.PlaceOrderRequest, amountFor func(config.TaskConfig) string) {
 	if len(matched) == 0 {
 		return
 	}
 
 	skipIDs := make(map[string]bool)
-	if errors.Is(initialErr, order.ErrSymbolNotSupported) && excludeID != "" {
+	if isSkipAccountFallbackError(initialErr) && excludeID != "" {
 		skipIDs[excludeID] = true
 	}
 
@@ -799,7 +808,7 @@ func (p *Processor) tryFallbackOrder(source string, sig Signal, matched []config
 	attempt := 0
 	for round := 0; round < fallbackRounds; round++ {
 		if len(skipIDs) >= len(matched) {
-			p.logger.Info("signal", fmt.Sprintf("all %d matched accounts skipped (symbol not supported), stop fallback", len(matched)))
+			p.logger.Info("signal", fmt.Sprintf("all %d matched accounts skipped (symbol not supported / market suspended), stop fallback", len(matched)))
 			return
 		}
 		if round > 0 {
@@ -830,7 +839,7 @@ func (p *Processor) tryFallbackOrder(source string, sig Signal, matched []config
 				return
 			}
 
-			if errors.Is(err, order.ErrSymbolNotSupported) {
+			if isSkipAccountFallbackError(err) {
 				skipIDs[task.ID] = true
 				p.logger.Error("signal", fmt.Sprintf("account=[%s] fallback order error: %v, skip account and continue to next", task.Name, err))
 				continue
@@ -845,7 +854,7 @@ func (p *Processor) tryFallbackOrder(source string, sig Signal, matched []config
 			return
 		}
 		if len(skipIDs) >= len(matched) {
-			p.logger.Info("signal", fmt.Sprintf("all %d matched accounts skipped (symbol not supported), stop fallback", len(matched)))
+			p.logger.Info("signal", fmt.Sprintf("all %d matched accounts skipped (symbol not supported / market suspended), stop fallback", len(matched)))
 			return
 		}
 		if round+1 < fallbackRounds {
