@@ -232,7 +232,7 @@ func TestPlaceOrderApexMissingSymbolMapping(t *testing.T) {
 	}
 }
 
-func TestPlaceOrderApexExhaustedRiskIsAccountUnavailable(t *testing.T) {
+func TestPlaceOrderApexExhaustedRiskIsRiskBlocked(t *testing.T) {
 	orderCalls, mrrCalls, _ := withApexServers(t, func(call int, w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"code":7,"msg":"Trading is need captcha_token by risk control.","key":"RISK_NEED_CAPTCHA_TOKEN"}`)
 	})
@@ -241,8 +241,8 @@ func TestPlaceOrderApexExhaustedRiskIsAccountUnavailable(t *testing.T) {
 	err := c.PlaceOrder(context.Background(), apexTestTask(), PlaceOrderRequest{
 		Amount: "2", Action: "buy", Symbol: "ETHUSDT", Period: "3m",
 	})
-	if !errors.Is(err, ErrAccountUnavailable) {
-		t.Fatalf("err = %v, want ErrAccountUnavailable", err)
+	if !errors.Is(err, ErrRiskBlocked) {
+		t.Fatalf("err = %v, want ErrRiskBlocked", err)
 	}
 	if int(*orderCalls) != apexMaxAttempts || int(*mrrCalls) != apexMaxAttempts {
 		t.Fatalf("orderCalls=%d mrrCalls=%d, want %d", *orderCalls, *mrrCalls, apexMaxAttempts)

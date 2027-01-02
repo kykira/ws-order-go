@@ -308,7 +308,9 @@ http://localhost:9946/
   每次请求生成新的 `request-id`（UUIDv4）。
 - **服务器对时**：`/api/v3/time` 取交易所毫秒时钟（每任务缓存 30s），时间戳与 HMAC 用同一个值。
 - **单次令牌**：每单重新取 reCAPTCHA 令牌，不复用；`RISK_NEED_CAPTCHA_TOKEN` 时换全新
-  `clientOrderId` + 新令牌重试（最多 3 次，带 350~550ms 退避抖动），耗尽后按「账号不可用」触发多账号 fallback。
+  `clientOrderId` + 新令牌重试（一次下单内最多 2 次，带 350~550ms 退避抖动）。耗尽后返回
+  `ErrRiskBlocked`：本次信号的 fallback 直接跳过该账号（不再每轮重试），并进入冷却
+  （默认 90s，可用 `auth.riskCooldownSeconds` 按账号调整），冷却期内新信号不会再派给它。
 - **随机延迟**：支持 `randomDelaySeconds`（如 `0-1`、`1-3`），同一信号多账号不会同一时刻齐发。
 - **连接复用**：每任务一个长连接 tls-client（连接池复用，避免频繁握手）。
 

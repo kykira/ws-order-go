@@ -14,8 +14,10 @@ import (
 )
 
 // apexMaxAttempts is how many fresh reCAPTCHA tokens an apex order may consume
-// before the account is considered risk-rejected.
-const apexMaxAttempts = 3
+// before the account is considered risk-rejected. The risk engine's answer is
+// account/IP-level rather than token-instance-level, so one retry is enough;
+// the processor then skips the account and cools it down (ErrRiskBlocked).
+const apexMaxAttempts = 2
 
 // placeApexOrder submits one ApeX Omni event-contract order.
 //
@@ -209,7 +211,7 @@ func (c *Client) placeApexOrder(ctx context.Context, task config.TaskConfig, req
 		return perr
 	}
 
-	return fmt.Errorf("%w: apex risk control rejected %d fresh captcha tokens: %v", ErrAccountUnavailable, apexMaxAttempts, lastRiskErr)
+	return fmt.Errorf("%w: apex risk control rejected %d fresh captcha tokens: %v", ErrRiskBlocked, apexMaxAttempts, lastRiskErr)
 }
 
 // apexNowMs returns the exchange-adjusted clock in milliseconds. The offset is

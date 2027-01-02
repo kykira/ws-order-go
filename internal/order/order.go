@@ -37,6 +37,12 @@ var ErrOrderLimitReached = errors.New("order number limit reached for this accou
 // e.g. login status expired (100002001) or banned (93420004).
 var ErrAccountUnavailable = errors.New("account unavailable or expired")
 
+// ErrRiskBlocked indicates the platform's risk control rejected this account
+// (e.g. ApeX keeps answering RISK_NEED_CAPTCHA_TOKEN). The processor should
+// skip the account for the rest of this signal and cool it down before
+// dispatching the next signal to it — hammering the account makes it worse.
+var ErrRiskBlocked = errors.New("risk control blocked for this account")
+
 // ErrSymbolNotSupported indicates the current account/exchange does not support
 // the requested symbol (e.g. Binance 93420001 "Symbol not supported."). The
 // processor should skip retries on this account and immediately fall back to

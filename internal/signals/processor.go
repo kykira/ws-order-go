@@ -52,6 +52,9 @@ type Processor struct {
 	skipStartTime map[string]time.Time
 	// rrCursor 是顺序轮询的游标（key = group:<id> 或 legacy）。
 	rrCursor map[string]int
+	// riskCooldown maps a task id to the time until which it is skipped after
+	// the platform's risk control rejected it (order.ErrRiskBlocked).
+	riskCooldown map[string]time.Time
 
 	// nowFunc returns the current clock; nil defaults to time.Now.
 	nowFunc func() time.Time
@@ -83,6 +86,7 @@ func NewProcessor(cfg *config.Manager, logger *logs.Logger, orderClient *order.C
 		seenSkip:        make(map[string]int),
 		skipStartTime:   make(map[string]time.Time),
 		rrCursor:        make(map[string]int),
+		riskCooldown:    make(map[string]time.Time),
 	}
 }
 
@@ -385,8 +389,55 @@ func (p *Processor) checkSkip(task config.TaskConfig) bool {
 	return true
 }
 
+// riskCooldownDefault is how long an account is skipped after the platform's
+// risk control rejected it (order.ErrRiskBlocked). Retrying a risk-blocked
+// account immediately (e.g. ApeX answering RISK_NEED_CAPTCHA_TOKEN) only makes
+// the block worse, so the account is cooled down before the next signal can
+// dispatch to it again. auth["riskCooldownSeconds"] overrides it per task.
+const riskCooldownDefault = 90 * time.Second
+
+func (p *Processor) riskCooldownFor(task config.TaskConfig) time.Duration {
+	if v := strings.TrimSpace(task.Auth["riskCooldownSeconds"]); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return time.Duration(n) * time.Second
+		}
+	}
+	return riskCooldownDefault
+}
+
+// markRiskCooldown skips this account for the cooldown window.
+func (p *Processor) markRiskCooldown(task config.TaskConfig) {
+	until := p.now().Add(p.riskCooldownFor(task))
+	p.mu.Lock()
+	if p.riskCooldown == nil {
+		p.riskCooldown = make(map[string]time.Time)
+	}
+	p.riskCooldown[task.ID] = until
+	p.mu.Unlock()
+	p.logger.Info("signal", fmt.Sprintf("account=[%s] risk control blocked, cooldown until %s", task.Name, until.Format("15:04:05")))
+}
+
+// inRiskCooldown reports whether the account is still cooling down.
+func (p *Processor) inRiskCooldown(task config.TaskConfig) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	until, ok := p.riskCooldown[task.ID]
+	if !ok {
+		return false
+	}
+	if !p.now().Before(until) {
+		delete(p.riskCooldown, task.ID)
+		return false
+	}
+	return true
+}
+
 func (p *Processor) taskMatches(sig Signal, action string, task config.TaskConfig, applySkip bool) (bool, string) {
 	if !task.Enabled {
+		return false, ""
+	}
+	if p.inRiskCooldown(task) {
+		p.logger.Info("signal", fmt.Sprintf("account=[%s] skipped (risk cooldown)", task.Name))
 		return false, ""
 	}
 
@@ -705,6 +756,9 @@ func (p *Processor) executeTask(source string, sig Signal, task config.TaskConfi
 		defer cancel()
 
 		if err := p.order.PlaceOrder(ctx, t, req); err != nil {
+			if errors.Is(err, order.ErrRiskBlocked) {
+				p.markRiskCooldown(t)
+			}
 			p.logger.Error("signal", fmt.Sprintf("account=[%s] order error: %v", t.Name, err))
 		}
 	}(task, order.PlaceOrderRequest{
@@ -725,14 +779,16 @@ func isFallbackError(err error) bool {
 		errors.Is(err, order.ErrRetryExhausted) ||
 		errors.Is(err, order.ErrAccountUnavailable) ||
 		errors.Is(err, order.ErrSymbolNotSupported) ||
-		errors.Is(err, order.ErrMarketSuspended)
+		errors.Is(err, order.ErrMarketSuspended) ||
+		errors.Is(err, order.ErrRiskBlocked)
 }
 
 // isSkipAccountFallbackError reports whether an account should be skipped for
 // the remainder of fallback rounds on this signal.
 func isSkipAccountFallbackError(err error) bool {
 	return errors.Is(err, order.ErrSymbolNotSupported) ||
-		errors.Is(err, order.ErrMarketSuspended)
+		errors.Is(err, order.ErrMarketSuspended) ||
+		errors.Is(err, order.ErrRiskBlocked)
 }
 
 // executeTaskWithFallback is used by single-account dispatch modes (random and
@@ -761,6 +817,9 @@ func (p *Processor) executeTaskWithFallback(source string, sig Signal, primary c
 		err := p.order.PlaceOrder(ctx, t, r)
 		if err == nil {
 			return
+		}
+		if errors.Is(err, order.ErrRiskBlocked) {
+			p.markRiskCooldown(t)
 		}
 
 		if isFallbackError(err) {
@@ -841,6 +900,9 @@ func (p *Processor) tryFallbackOrder(source string, sig Signal, matched []config
 
 			if isSkipAccountFallbackError(err) {
 				skipIDs[task.ID] = true
+				if errors.Is(err, order.ErrRiskBlocked) {
+					p.markRiskCooldown(task)
+				}
 				p.logger.Error("signal", fmt.Sprintf("account=[%s] fallback order error: %v, skip account and continue to next", task.Name, err))
 				continue
 			}
